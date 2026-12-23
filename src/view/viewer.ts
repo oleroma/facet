@@ -8,7 +8,7 @@ import {
 import { MeshBVH } from 'three-mesh-bvh'
 import { Controls } from './controls'
 import * as S from './shaders'
-import type { DiffResult, Region, Side } from '../engine/diff'
+import { noiseFloor, type DiffResult, type Region, type Side } from '../engine/diff'
 import type { Model } from '../engine/model'
 
 export type Mode = 'changes' | 'heat' | 'overlay' | 'swipe' | 'side' | 'morph' | 'blink'
@@ -60,6 +60,8 @@ export interface ViewSettings {
   palette: 'git' | 'safe' | 'neon'
   blinkMs: number
   pins: boolean
+  tinyPins: boolean
+  meshNoise: boolean
   dark: boolean
 }
 
@@ -81,6 +83,9 @@ interface SideSet {
 interface LineSet { group: Group; front: Mesh; back: Mesh; dispose(): void }
 
 interface Loaded { model: Model; group: Group; body: Mesh; edges: LineSet; scene: Object3D | null }
+
+/** One of the two pictures that are blended for Overlay, Morph and a faded unchanged part. */
+type Layer = 'all' | 'old' | 'new' | 'bare'
 
 /** The angle a model is first shown from. */
 export const HOME = { az: 0.72, el: 0.42 }
@@ -107,7 +112,7 @@ export class Viewer {
   box = { min: new Vector3(), max: new Vector3() }
 
   private u: U = {
-    uTol: { value: 0 }, uRange: { value: 1 }, uWarp: { value: 1 }, uFrame: { value: 0 }, uTopo: { value: 0 }, uK: { value: 0.45 },
+    uTol: { value: 0 }, uRange: { value: 1 }, uWarp: { value: 1 }, uFrame: { value: 0 }, uTopo: { value: 0 }, uFine: { value: 0 }, uK: { value: 0.45 },
     uAdd: { value: lin('#0f0') }, uDel: { value: lin('#f00') }, uMod: { value: lin('#fa0') }, uTopoC: { value: lin('#88f') }, uHeat: { value: 0 },
     uShade: { value: 0 }, uFlat: { value: 0 }, uWire: { value: 0 }, uPx: { value: 1 }, uBackMark: { value: 0 }, uSectionOn: { value: 0 },
     uWireC: { value: lin('#0b0d10') }, uCap: { value: lin('#8d96a5') }, uTint: { value: 1 }, uRes: { value: new Vector2(1, 1) }, uSpan: { value: 1 },
@@ -191,14 +196,14 @@ export class Viewer {
 
   private body(diff: boolean, o: { old?: boolean; ghost?: boolean } = {}): MeshStandardMaterial & { u: U } {
     const m = new MeshStandardMaterial({ color: '#b4bac4', roughness: 0.52, metalness: 0.02, side: DoubleSide }) as MeshStandardMaterial & { u: U }
-    const own: U = { uAlpha: { value: 1 }, uGhost: { value: o.ghost ? 1 : 0 }, uMix: { value: 0 }, uXray: { value: 0 }, uSideTint: { value: new Color() }, uSideAmt: { value: 0 }, uMorph: { value: o.old ? 0 : 1 }, uOld: { value: o.old ? 1 : 0 } }
+    const own: U = { uGhost: { value: o.ghost ? 1 : 0 }, uShared: { value: 0 }, uXray: { value: 0 }, uSideTint: { value: new Color() }, uSideAmt: { value: 0 }, uMorph: { value: o.old ? 0 : 1 }, uOld: { value: o.old ? 1 : 0 } }
     m.u = own
     if (diff) m.defines = { ...m.defines, DIFF: '' }
     // Shadows from the thin side only would leave gaps on open meshes.
     m.shadowSide = DoubleSide
     m.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, this.u, own)
-      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + S.VERT_HEAD).replace('#include <begin_vertex>', S.VERT_BEGIN)
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + S.VERT_HEAD).replace('#include <beginnormal_vertex>', S.VERT_NORMAL).replace('#include <begin_vertex>', S.VERT_BEGIN)
       s.fragmentShader = s.fragmentShader
         .replace('#include <common>', '#include <common>\n' + S.FRAG_HEAD)
         .replace('#include <clipping_planes_fragment>', S.FRAG_CLIP)
@@ -267,7 +272,7 @@ export class Viewer {
   private load(model: Model): Loaded {
     const g = new BufferGeometry()
     g.setAttribute('position', new BufferAttribute(model.soup, 3))
-    g.setAttribute('normal', new BufferAttribute(model.normals, 4, true))
+    g.setAttribute('normal', new BufferAttribute(model.normals, 4, true)); g.setAttribute('face', new BufferAttribute(model.facets, 4, true))
     const body = new Mesh(g, this.body(false))
     body.castShadow = body.receiveShadow = true
     body.frustumCulled = false
@@ -347,15 +352,17 @@ export class Viewer {
   private side(l: Loaded, s: Side, old: boolean): SideSet {
     const group = new Group()
     const g1 = new BufferGeometry()
-    g1.setAttribute('position', l.body.geometry.getAttribute('position')); g1.setAttribute('normal', l.body.geometry.getAttribute('normal'))
+    g1.setAttribute('position', l.body.geometry.getAttribute('position')); g1.setAttribute('normal', l.body.geometry.getAttribute('normal')); g1.setAttribute('face', l.body.geometry.getAttribute('face'))
     g1.setIndex(new BufferAttribute(s.same, 1))
     const same = new Mesh(g1, this.body(false, { old }))
     const g2 = new BufferGeometry()
-    g2.setAttribute('position', new BufferAttribute(s.pos, 3)); g2.setAttribute('normal', new BufferAttribute(s.nrm, 3))
+    g2.setAttribute('position', new BufferAttribute(s.pos, 3)); g2.setAttribute('normal', new BufferAttribute(s.nrm, 3)); g2.setAttribute('face', new BufferAttribute(s.face, 3))
     g2.setAttribute('dev', new BufferAttribute(s.dev, 1)); g2.setAttribute('to', new BufferAttribute(s.to, 3)); g2.setAttribute('paired', new BufferAttribute(s.paired, 1))
     const changed = new Mesh(g2, this.body(true, { old }))
     const ghost = new Mesh(g2, this.body(true, { old, ghost: true }))
     ghost.renderOrder = 2
+    // First, so that what it covers is skipped instead of shaded twice.
+    changed.renderOrder = -0.5
     // On dense meshes, markers shrink with the room they have, so the surface colour stays readable.
     const room: IUniform = { value: 1e6 }
     let spacing = 0
@@ -397,7 +404,7 @@ export class Viewer {
       for (const s of [this.sides.a, this.sides.b]) {
         this.root.remove(s.group)
         // The unchanged part shares vertex buffers with the body, which stays.
-        s.same.geometry.setIndex(null); s.same.geometry.deleteAttribute('position'); s.same.geometry.deleteAttribute('normal'); s.same.geometry.dispose()
+        s.same.geometry.setIndex(null); s.same.geometry.deleteAttribute('position'); s.same.geometry.deleteAttribute('normal'); s.same.geometry.deleteAttribute('face'); s.same.geometry.dispose()
         for (const m of [s.changed, s.points]) m.geometry.dispose()
         for (const m of [s.same, s.changed, s.ghost, s.points, s.pointsHid]) this.drop(m.material as Material)
         s.edges.dispose(); s.travel.dispose()
@@ -428,13 +435,13 @@ export class Viewer {
     u.uBackMark.value = s.backfaces ? 1 : 0
     u.uSectionOn.value = s.section !== 'off' ? 1 : 0
     u.uTol.value = s.tol; u.uRange.value = Math.max(s.range, s.tol * 1.01, 1e-20)
-    u.uTopo.value = s.topo ? 1 : 0
+    u.uTopo.value = s.topo ? 1 : 0; u.uFine.value = s.diffPoints ? 1 : 0
     u.uTint.value = 1
     u.uWireC.value.set(s.shade === 'xray' || (s.shade === 'flat' && !s.dark) ? '#59616e' : '#0b0d10')
     const c = this.controls
     c.fov = s.fov; c.isOrtho = s.ortho; c.inertia = s.inertia
     this.grid.visible = s.grid
-    ;(this.grid.material as ShaderMaterial).uniforms.uGridOp.value = s.dark ? 1 : 0.9
+    ;(this.grid.material as ShaderMaterial).uniforms.uGridOp.value = (s.dark ? 1 : 0.9) * (this.sides ? 0.4 : 1)
     ;(this.grid.material as ShaderMaterial).uniforms.uC.value.set(s.dark ? '#8a93a3' : '#5b6472')
     this.ground.visible = s.shadow && s.shade !== 'xray'
     ;(this.ground.material as ShadowMaterial).opacity = s.dark ? 0.42 : 0.22
@@ -478,8 +485,22 @@ export class Viewer {
     this.scene.environmentRotation.set(0, (s.envRot * Math.PI) / 180, 0)
   }
 
+  private flows() { const k = this.result!.counts; return k.fMoved > 4 * (k.fAdded + k.fRemoved) }
+
+  /**
+   * The pictures to blend for one view, with their share. Blending finished pictures needs no
+   * random pattern, so there is no grain, moving or still.
+   */
+  private layers(which: 'one' | 'old' | 'new' | 'mix'): [Layer, number][] {
+    const s = this.settings
+    if (which !== 'mix' || this.holdOld) return [['all', 1]]
+    const cross = s.mode === 'overlay' || (s.mode === 'morph' && !this.flows())
+    const l: [Layer, number][] = cross ? [['old', 1 - s.blend], ['new', s.blend]] : s.fade < 1 && s.mode !== 'morph' ? [['bare', 1 - s.fade], ['all', s.fade]] : [['all', 1]]
+    return l.filter((x) => x[1] > 0.002)
+  }
+
   /** Decide what is visible for one view. */
-  private compose(which: 'one' | 'old' | 'new' | 'mix') {
+  private compose(which: 'one' | 'old' | 'new' | 'mix', layer: Layer = 'all') {
     const s = this.settings, { a, b, sides } = this
     const orig = s.shade === 'original'
     const xray = s.shade === 'xray'
@@ -499,7 +520,7 @@ export class Viewer {
     this.u.uHeat.value = heat
     const mix = which === 'mix'
     // Move vertices only if the mesh kept its structure; otherwise fade, because stray pairs would make spikes.
-    const k = this.result!.counts, flows = k.fMoved > 4 * (k.fAdded + k.fRemoved)
+    const flows = this.flows()
     const morph = mix && s.mode === 'morph' && flows ? s.blend : 1
     const warp = mix && (s.mode === 'changes' || s.mode === 'heat') ? s.exaggerate : 1
     this.u.uWarp.value = warp
@@ -507,7 +528,7 @@ export class Viewer {
     showBody(a, useScene && which === 'old'); showBody(b, useScene && which === 'new')
     // Outline of the whole model; the changed places have their own edges on top.
     const outline = s.edges && warp === 1 && morph === 1
-    if (!useScene) { a!.edges.group.visible = outline && which === 'old'; b!.edges.group.visible = outline && which !== 'old' }
+    if (!useScene) { const o = which === 'old' || layer === 'old'; a!.edges.group.visible = outline && o; b!.edges.group.visible = outline && !o }
     this.bodyStyle(b!.body.material as any, { xray, color: b!.model.color ?? s.color })
     const put = (set: SideSet, l: Loaded, old: boolean) => {
       const on = mix || (which === 'old') === old
@@ -516,21 +537,22 @@ export class Viewer {
       const color = l.model.color ?? s.color
       set.group.visible = on
       set.room.value = set.spacing ? (set.spacing / (2 * this.controls.dist * Math.tan((s.fov * Math.PI) / 360))) * this.h * this.u.uPx.value * 0.8 : 1e6
-      set.same.visible = solid && (!mix || !old) && s.fade > 0
-      const fade = mix && mode !== 'morph' ? s.fade : 1
-      this.bodyStyle(set.same.material as any, { xray, color, alpha: fade })
-      let changed = solid, alpha = 1, tint = 0
+      set.same.visible = solid && (!mix || !old) && layer !== 'bare'
+      // The changed part is cut finer than its neighbours, and rounding leaves pinholes along the joint.
+      // The whole model just behind it closes them, as long as nothing is moved away from its place.
+      const under = set.same.visible && !xray && warp === 1 && morph === 1 && layer !== 'old'
+      if (under) { set.same.visible = false; l.body.visible = true; this.bodyStyle(l.body.material as any, { color, back: true }) }
+      this.bodyStyle(set.same.material as any, { xray, color })
+      let changed = solid, tint = 0
       if (mix) {
-        if (mode === 'morph') alpha = flows ? (old ? 0 : 1) : old ? 1 - s.blend : s.blend
-        else if (mode === 'overlay') { alpha = old ? 1 - s.blend : s.blend; tint = 0.72 }
-        else changed = solid && !old
+        changed = solid && (layer === 'old' ? old : !old)
+        if (mode === 'overlay') tint = 0.72
       }
-      if (old && alpha <= 0.001) changed = false
       set.changed.visible = changed
       const pal = PALETTES[s.palette]
-      this.bodyStyle(set.changed.material as any, { xray, color, alpha, tint: tint ? (old ? pal.del : pal.add) : undefined, tintAmt: tint })
+      this.bodyStyle(set.changed.material as any, { xray, color, tint: tint ? (old ? pal.del : pal.add) : undefined, tintAmt: tint })
       const cu = (set.changed.material as any).u as U
-      cu.uMix.value = mix && (mode === 'morph' || mode === 'overlay') ? 1 : 0
+      cu.uShared.value = mix && (mode === 'morph' || mode === 'overlay') ? 1 : 0
       cu.uMorph.value = old ? (mode === 'morph' && flows ? s.blend : 0) : morph
       const ghost = solid && mix && old && (mode === 'changes') && s.ghost && warp === 1
       set.ghost.visible = ghost
@@ -548,18 +570,17 @@ export class Viewer {
     put(sides.a, a!, true); put(sides.b, b!, false)
   }
 
-  private bodyStyle(m: MeshStandardMaterial & { u: U }, o: { xray?: boolean; color: string; alpha?: number; tint?: string; tintAmt?: number }) {
+  private bodyStyle(m: MeshStandardMaterial & { u: U }, o: { xray?: boolean; back?: boolean; color: string; tint?: string; tintAmt?: number }) {
     m.color.set(o.color)
     const g = m.u.uGhost.value > 0
     const x = !!o.xray && !g
     m.u.uXray.value = x ? 1 : 0
-    m.u.uAlpha.value = o.alpha ?? 1
     m.u.uSideAmt.value = o.tintAmt ?? 0
     if (o.tint) m.u.uSideTint.value.set(o.tint)
     const t = x || g
     if (m.transparent !== t) { m.transparent = t; m.needsUpdate = true }
     m.depthWrite = !t
-    m.polygonOffset = true; m.polygonOffsetFactor = 0.6; m.polygonOffsetUnits = 1
+    m.polygonOffset = true; m.polygonOffsetFactor = o.back ? 1.6 : 0.6; m.polygonOffsetUnits = o.back ? 4 : 1
   }
 
   // ---- Drawing -----------------------------------------------------------
@@ -618,14 +639,12 @@ export class Viewer {
     while (this.controls.busy) await new Promise((r) => setTimeout(r, 120))
   }
 
-  /** Dithered blends need several samples to look smooth, whatever the setting says. */
   private wanted() {
     const s = this.settings
     if (s.mode === 'blink' && this.sides) return Math.min(s.samples, 6)
     // On a slow graphics chip, stop refining after about two seconds.
     if (this.pace > 80) return Math.max(1, Math.min(s.samples, Math.ceil(2000 / this.pace)))
-    const dither = this.sides && (s.mode === 'morph' || s.mode === 'overlay' || (s.fade < 1 && s.fade > 0))
-    return dither ? Math.max(16, s.samples) : Math.max(1, s.samples)
+    return Math.max(1, s.samples)
   }
 
   private target(w: number, h: number) {
@@ -696,53 +715,59 @@ export class Viewer {
     this.key.position.copy(this.center).addScaledVector(L.normalize(), this.radius * 4.5)
     this.key.updateMatrixWorld()
 
-    r.setRenderTarget(rt)
-    rt.scissorTest = false
-    rt.viewport.set(0, 0, W, H)
-    r.setRenderTarget(rt)
-    r.clear(true, true, true)
-    const jx = n ? halton(n, 2) - 0.5 : 0, jy = n ? halton(n, 3) - 0.5 : 0
-    const cams: { cam: Camera; full: number[]; rect: number[] }[] = []
-    for (const v of this.views()) {
-      this.compose(v.which)
-      const vw = Math.round(v.full[2] * W), vh = H, vx = Math.round(v.full[0] * W)
-      this.controls.update(vw / vh)
-      const cam = this.controls.camera.clone() as any
-      cam.setViewOffset(vw, vh, jx, jy, vw, vh)
-      cam.updateProjectionMatrix(); cam.updateMatrixWorld()
-      this.u.uRes.value.set(vw, vh)
-      const x0 = Math.round(v.rect[0] * W), x1 = Math.round((v.rect[0] + v.rect[2]) * W)
-      if (x1 <= x0) continue
-      rt.viewport.set(vx, 0, vw, vh)
-      rt.scissor.set(x0, 0, x1 - x0, H); rt.scissorTest = true
+    // Only the views that blend two pictures are drawn twice.
+    const layers = this.sides ? this.layers(this.views()[0].which) : [['all', 1] as [Layer, number]]
+    let share = 0
+    for (const [layer, part] of layers) {
+      share += part
       r.setRenderTarget(rt)
-      r.render(this.scene, cam)
-      // The second view shows other objects, so it needs its own shadows.
-      if (this.sides && this.key.castShadow) r.shadowMap.needsUpdate = this.views().length > 1
-      cams.push({ cam, full: [vx / W, 0, vw / W, 1], rect: [x0, 0, x1 - x0, H] })
-    }
-    rt.scissorTest = false
-    rt.viewport.set(0, 0, W, H)
-
-    const ao = s.ao > 0 && !(this.cheap < 1 && this.moving && !opt.w) && s.shade !== 'xray' && s.shade !== 'normals' && s.shade !== 'flat'
-    if (ao) {
-      const A = this.ao.uniforms
-      A.tDepth.value = rt.depthTexture
-      A.uTexel.value.set(1 / W, 1 / H); A.uRadius.value = this.radius * s.aoRadius; A.uFrame.value = n; A.uStrength.value = s.ao * 1.5
-      A.uN.value = n === 0 ? 12 : 8
-      this.aoRT.scissorTest = true
-      for (const c of cams) {
-        A.uRect.value.fromArray(c.full); A.uProj.value.copy((c.cam as any).projectionMatrix); A.uInv.value.copy((c.cam as any).projectionMatrixInverse)
-        this.aoRT.scissor.set(c.rect[0], c.rect[1], c.rect[2], c.rect[3])
-        this.pass(this.ao, this.aoRT)
+      rt.scissorTest = false
+      rt.viewport.set(0, 0, W, H)
+      r.setRenderTarget(rt)
+      r.clear(true, true, true)
+      const jx = n ? halton(n, 2) - 0.5 : 0, jy = n ? halton(n, 3) - 0.5 : 0
+      const cams: { cam: Camera; full: number[]; rect: number[] }[] = []
+      for (const v of this.views()) {
+        this.compose(v.which, layer)
+        const vw = Math.round(v.full[2] * W), vh = H, vx = Math.round(v.full[0] * W)
+        this.controls.update(vw / vh)
+        const cam = this.controls.camera.clone() as any
+        cam.setViewOffset(vw, vh, jx, jy, vw, vh)
+        cam.updateProjectionMatrix(); cam.updateMatrixWorld()
+        this.u.uRes.value.set(vw, vh)
+        const x0 = Math.round(v.rect[0] * W), x1 = Math.round((v.rect[0] + v.rect[2]) * W)
+        if (x1 <= x0) continue
+        rt.viewport.set(vx, 0, vw, vh)
+        rt.scissor.set(x0, 0, x1 - x0, H); rt.scissorTest = true
+        r.setRenderTarget(rt)
+        r.render(this.scene, cam)
+        // The second view shows other objects, so it needs its own shadows.
+        if (this.sides && this.key.castShadow) r.shadowMap.needsUpdate = this.views().length > 1 || layers.length > 1
+        cams.push({ cam, full: [vx / W, 0, vw / W, 1], rect: [x0, 0, x1 - x0, H] })
       }
-      this.aoRT.scissorTest = false
+      rt.scissorTest = false
+      rt.viewport.set(0, 0, W, H)
+
+      const ao = s.ao > 0 && !(this.cheap < 1 && this.moving && !opt.w) && s.shade !== 'xray' && s.shade !== 'normals' && s.shade !== 'flat'
+      if (ao) {
+        const A = this.ao.uniforms
+        A.tDepth.value = rt.depthTexture
+        A.uTexel.value.set(1 / W, 1 / H); A.uRadius.value = this.radius * s.aoRadius; A.uFrame.value = n; A.uStrength.value = s.ao * 1.5
+        A.uN.value = n === 0 ? 12 : 8
+        this.aoRT.scissorTest = true
+        for (const c of cams) {
+          A.uRect.value.fromArray(c.full); A.uProj.value.copy((c.cam as any).projectionMatrix); A.uInv.value.copy((c.cam as any).projectionMatrixInverse)
+          this.aoRT.scissor.set(c.rect[0], c.rect[1], c.rect[2], c.rect[3])
+          this.pass(this.ao, this.aoRT)
+        }
+        this.aoRT.scissorTest = false
+      }
+      const C = this.comp.uniforms
+      C.tColor.value = rt.texture; C.tAO.value = this.aoRT.texture; C.tDepth.value = rt.depthTexture; C.uAO.value = ao ? 1 : 0
+      C.uTexel.value.set(1 / W, 1 / H); C.tPrev.value = this.acc[0].texture; C.uBlend.value = part / (n + share)
+      this.pass(this.comp, this.acc[1])
+      this.acc.reverse()
     }
-    const C = this.comp.uniforms
-    C.tColor.value = rt.texture; C.tAO.value = this.aoRT.texture; C.tDepth.value = rt.depthTexture; C.uAO.value = ao ? 1 : 0
-    C.uTexel.value.set(1 / W, 1 / H); C.tPrev.value = this.acc[0].texture; C.uBlend.value = 1 / (n + 1)
-    this.pass(this.comp, this.acc[1])
-    this.acc.reverse()
     this.samples = n + 1
 
     const f = this.final.uniforms
@@ -852,9 +877,9 @@ export class Viewer {
     const intensity = this.key.intensity
     this.key.intensity = 1.7
     const u = this.u
-    const tol = d ? d.diag * 1e-5 : 0
+    const tol = d ? noiseFloor(d) : 0
     u.uTol.value = tol; u.uRange.value = Math.max(d?.maxDev ?? 1, tol * 2); u.uHeat.value = 0; u.uWarp.value = 1; u.uShade.value = 0; u.uFlat.value = this.settings.smooth ? 0 : 1
-    u.uWire.value = 0; u.uTopo.value = 0; u.uSectionOn.value = 0; u.uPx.value = 1; u.uRes.value.set(w, h); u.uFrame.value = 0
+    u.uWire.value = 0; u.uTopo.value = 0; u.uFine.value = 0; u.uSectionOn.value = 0; u.uPx.value = 1; u.uRes.value.set(w, h); u.uFrame.value = 0
     const color = '#b4bac4'
     this.bodyStyle(l.body.material as any, { color })
     if (l.scene) l.scene.visible = false
@@ -863,7 +888,7 @@ export class Viewer {
       l.body.visible = false
       for (const s of [set.a, set.b]) { this.bodyStyle(s.same.material as any, { color }); this.bodyStyle(s.changed.material as any, { color }); this.bodyStyle(s.ghost.material as any, { color }); s.pointsHid.visible = s.points.visible = false }
       set.a.same.visible = set.a.changed.visible = false; set.b.ghost.visible = false
-      set.a.travel.group.visible = false
+      for (const s of [set.a, set.b]) s.travel.group.visible = s.edges.back.visible = false
     }
     ;(l.edges.front.material as ShaderMaterial).uniforms.uOpacity.value = 0.65
     root.updateMatrixWorld(true)

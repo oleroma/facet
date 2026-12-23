@@ -1,5 +1,5 @@
 import { MeshBVH } from 'three-mesh-bvh'
-import { cornerNormals, featureEdges, soup, stats, topo, type Flat, type Topo } from '../engine/mesh'
+import { cornerNormals, facetNormals, featureEdges, soup, stats, topo, type Flat, type Topo } from '../engine/mesh'
 import { align, apply, diff, makeBVH, Probe } from '../engine/diff'
 import { parseOBJ, parseOFF, parseSTL } from '../engine/parse'
 
@@ -23,10 +23,10 @@ function prep(key: string, flat: Flat, lite: boolean) {
   cache.set(key, { flat, topo: t, nrm, probe: null })
   while (cache.size > LIMIT) cache.delete(cache.keys().next().value!)
   const out = {
-    soup: soup(flat), normals: nrm.slice(), edges: t.nT < 3_000_000 ? featureEdges(t) : new Float32Array(0), stats: stats(t),
+    soup: soup(flat), normals: nrm.slice(), facets: facetNormals(t), edges: t.nT < 3_000_000 ? featureEdges(t) : new Float32Array(0), stats: stats(t),
     topo: lite ? null : { nV: t.nV, nT: t.nT, pos: t.pos.slice(), idx: t.idx.slice(), twin: t.twin.slice(), faceN: t.faceN.slice(), faceArea: t.faceArea.slice() },
   }
-  const tr = [out.soup.buffer, out.normals.buffer, out.edges.buffer]
+  const tr = [out.soup.buffer, out.normals.buffer, out.facets.buffer, out.edges.buffer]
   if (out.topo) tr.push(out.topo.pos.buffer, out.topo.idx.buffer, out.topo.twin.buffer, out.topo.faceN.buffer, out.topo.faceArea.buffer)
   return [out, tr] as const
 }
@@ -67,9 +67,9 @@ const ops: Record<string, (m: any, progress: (x: any, t?: Transferable[]) => voi
     s.index = null
     return [s, [...s.roots, ...(s.indirectBuffer ? [s.indirectBuffer.buffer] : [])]]
   },
-  diff({ a, b, tol, budget }, progress) {
+  diff({ a, b, tol, budget, clean }, progress) {
     const A = touch(a), B = touch(b)
-    const r = diff(A.topo, B.topo, A.nrm, B.nrm, { tol, budget, progress }, { get a() { return probe(A) }, get b() { return probe(B) } })
+    const r = diff(A.topo, B.topo, A.nrm, B.nrm, { tol, budget, clean, progress }, { get a() { return probe(A) }, get b() { return probe(B) } })
     const tr = [r.a, r.b].flatMap((s) => Object.values(s).map((v) => (v as Float32Array).buffer as ArrayBuffer))
     return [r, tr]
   },

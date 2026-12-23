@@ -5,27 +5,40 @@ import { host, type History, type Repo, type Revision } from './host'
 import { attachBVH, disposeModel, loadModel, materialChanges } from './engine/load'
 import { Pipe } from './engine/pool'
 import type { Model } from './engine/model'
-import { Probe, regions as findRegions, type DiffResult, type Region } from './engine/diff'
+import { noiseFloor, Probe, regions as findRegions, type DiffResult, type Region } from './engine/diff'
 import type { Viewer, ViewSettings } from './view/viewer'
 
 export const WORK = 'work'
 export const base = (p: string) => p.split(/[\\/]/).pop()!
 
+/** What a comparison needs and nothing else. It is also the fastest to draw: one pass, no shadows. */
+export const CLEAN = { msaa: 4, samples: 1, scale: 1, ao: 0, shadow: false, diffPoints: false, travel: false, pins: false, xrayChanges: false }
+export const DETAILED = { msaa: 4, samples: 24, scale: 1, ao: 0.7, shadow: true, diffPoints: true, travel: true, pins: true, xrayChanges: true }
+
 export const DEFAULTS: ViewSettings = {
-  shade: 'studio', mode: 'changes', edges: true, edgeWidth: 1.1, wire: false, points: false, smooth: false, grid: true, shadow: true, ortho: false, inertia: false, fov: 32,
-  msaa: 4, samples: 24, scale: 1, ao: 0.7, aoRadius: 0.12, env: 'studio', envRot: 0, exposure: 1, light: 1, tone: 'neutral', bg: 'auto', color: '#b4bac4', backfaces: false,
+  shade: 'studio', mode: 'changes', edges: true, edgeWidth: 1.1, wire: false, points: false, smooth: false, grid: true, ortho: false, inertia: false, fov: 32,
+  ...CLEAN, aoRadius: 0.12, env: 'studio', envRot: 0, exposure: 1, light: 1, tone: 'neutral', bg: 'auto', color: '#b4bac4', backfaces: false,
   section: 'off', sectionAt: 0.5, sectionFlip: false, bounds: false,
-  tol: 0, range: 1, blend: 0.5, exaggerate: 1, fade: 1, xrayChanges: true, ghost: true, travel: true, diffEdges: true, diffPoints: true, topo: false, heatSigned: true,
-  palette: 'git', blinkMs: 650, pins: true, dark: true,
+  tol: 0, range: 1, blend: 0.5, exaggerate: 1, fade: 1, ghost: true, diffEdges: true, tinyPins: true, meshNoise: false, topo: false, heatSigned: true,
+  palette: 'git', blinkMs: 650, dark: true,
 }
 /** Reset with each file; the rest is remembered between sessions. */
 const TRANSIENT: (keyof ViewSettings)[] = ['section', 'sectionAt', 'sectionFlip', 'tol', 'range', 'exaggerate', 'blend', 'fade', 'mode', 'bounds', 'backfaces', 'wire']
 
-const saved = (() => { try { return JSON.parse(localStorage.getItem('view') ?? '{}') } catch { return {} } })()
+const LOOK = 2
+const saved = (() => {
+  try {
+    const s = JSON.parse(localStorage.getItem('view') ?? '{}')
+    // Settings kept by a version from before the clean look would bring the old one back.
+    if (s.look !== LOOK) for (const k in CLEAN) delete s[k]
+    delete s.look
+    return s
+  } catch { return {} }
+})()
 export const settings = signal<ViewSettings>({ ...DEFAULTS, ...saved })
 export const set = (p: Partial<ViewSettings>) => { settings.value = { ...settings.value, ...p } }
 effect(() => {
-  const s: any = { ...settings.value }
+  const s: any = { ...settings.value, look: LOOK }
   for (const k of TRANSIENT) delete s[k]
   try { localStorage.setItem('view', JSON.stringify(s)) } catch { /* private profile */ }
 })
@@ -195,7 +208,7 @@ export async function compare(old: string, next: string = WORK, opt: { align?: b
           a = await moved(a, m)
         }
         const diag = Math.hypot(...b.stats.size) || 1
-        return await main.call('diff', { a: a.key, b: b.key, tol: diag * 1e-5 }, [], (p) => { if (my === compareTicket && (busy.value || p < 0.8)) busy.value = { text: 'Comparing', p } })
+        return await main.call('diff', { a: a.key, b: b.key, tol: diag * 1e-5, clean: !settings.value.meshNoise }, [], (p) => { if (my === compareTicket && (busy.value || p < 0.8)) busy.value = { text: 'Comparing', p } })
       } catch (e) {
         // The worker drops old geometry to save memory; load it again once.
         if (!retry || !evicted(e)) throw e
@@ -206,7 +219,7 @@ export async function compare(old: string, next: string = WORK, opt: { align?: b
     }
     const d = await run()
     if (my !== compareTicket) return
-    const tol = d.diag * 1e-5
+    const tol = noiseFloor(d)
     probes = {}
     batch(() => {
       if (model.value !== b) { model.value = b; viewer.setModel(b, true) }
@@ -234,7 +247,7 @@ async function moved(m: Model, mat: number[]): Promise<Model> {
   const o = await main.call('move', { from: m.key, key, m: mat })
   let scene = null
   if (m.scene) { scene = new Group(); const c = m.scene.clone(); scene.applyMatrix4(new Matrix4().fromArray(mat)); scene.add(c) }
-  return { ...m, key, soup: o.soup, normals: o.normals, edges: o.edges, stats: o.stats, topo: o.topo, scene, bvh: null }
+  return { ...m, key, soup: o.soup, normals: o.normals, facets: o.facets, edges: o.edges, stats: o.stats, topo: o.topo, scene, bvh: null }
 }
 
 let regTimer = 0
@@ -292,7 +305,7 @@ async function work() {
     const r = revisions.value[i], prev: Revision | undefined = revisions.value[i + 1]
     if (!r) continue
     const put = (t: Thumb) => { if (my === ticket) thumbs.value = { ...thumbs.value, [r.hash]: t } }
-    const key = `t4${settings.value.smooth ? 's' : ''}-${r.blob}-${prev?.blob.slice(0, 16) ?? 'first'}`
+    const key = `t5${settings.value.smooth ? 's' : ''}-${r.blob}-${prev?.blob.slice(0, 16) ?? 'first'}`
     try {
       const [img, meta] = await Promise.all([host.cacheGet(key + '.webp'), host.cacheGet(key + '.json')])
       if (img && meta) { put({ ...JSON.parse(new TextDecoder().decode(meta)), url: URL.createObjectURL(new Blob([img as BlobPart], { type: 'image/webp' })) }); continue }
@@ -308,15 +321,15 @@ async function work() {
       if (prev && prev.size <= THUMB_LIMIT) {
         try {
           p = await get(prev)
-          d = await bg.call<DiffResult>('diff', { a: p.key, b: m.key, tol: Math.hypot(...m.stats.size) * 1e-5, budget: 60_000 })
+          d = await bg.call<DiffResult>('diff', { a: p.key, b: m.key, tol: Math.hypot(...m.stats.size) * 1e-5, budget: 30_000 })
           await viewer.quiet()
-          places = findRegions(d, d.diag * 1e-5)
+          places = findRegions(d, noiseFloor(d))
         } catch { p = null; d = null /* the older version may not load; show this one alone */ }
       }
       if (my !== ticket) break
       const blob = await viewer.thumbnail(m, p, d, places)
       const t: Thumb = {
-        add: d?.counts.fAdded ?? 0, del: d?.counts.fRemoved ?? 0, moved: d?.counts.fMoved ?? 0, places: places.length,
+        add: d?.shown.added ?? 0, del: d?.shown.removed ?? 0, moved: d?.shown.moved ?? 0, places: places.length,
         kind: !prev ? 'first' : !d ? 'failed' : d.identical ? 'same' : places.length ? 'changed' : 'topo',
       }
       const data = new Uint8Array(await blob.arrayBuffer())

@@ -25,7 +25,7 @@ export async function loadModel(pipe: Pipe, i: LoadInput): Promise<Model> {
   let out: any, scene: Object3D | null = null
   if (ext === 'stl' || ext === 'off' || ext === 'obj') {
     out = await pipe.call('load', { key: i.key, ext, buf, lite: !!i.lite, early: !!i.early }, [buf], (f) => i.early?.({
-      key: i.key + '~early', name: i.name, ext, bytes, up: Z_UP.has(ext) ? 'z' : 'y', soup: f.soup, normals: f.normals, edges: new Float32Array(0), scene: null, textured: false, materials: [], color: null, topo: null, bvh: null, ms: performance.now() - t0,
+      key: i.key + '~early', name: i.name, ext, bytes, up: Z_UP.has(ext) ? 'z' : 'y', soup: f.soup, normals: f.normals, facets: f.normals, edges: new Float32Array(0), scene: null, textured: false, materials: [], color: null, topo: null, bvh: null, ms: performance.now() - t0,
       stats: { vertices: 0, triangles: f.soup.length / 9, min: f.min, max: f.max, size: [0, 1, 2].map((k) => f.max[k] - f.min[k]) as any, area: 0, volume: 0, watertight: false, openEdges: 0, shells: 0 },
     }))
     if (out.extra && !i.lite) scene = await objScene(out.extra, i.sibling)
@@ -38,7 +38,7 @@ export async function loadModel(pipe: Pipe, i: LoadInput): Promise<Model> {
   }
   const mats = scene ? listMaterials(scene) : []
   return {
-    key: i.key, name: i.name, ext, bytes, up: Z_UP.has(ext) ? 'z' : 'y', soup: out.soup, normals: out.normals, edges: out.edges, stats: out.stats,
+    key: i.key, name: i.name, ext, bytes, up: Z_UP.has(ext) ? 'z' : 'y', soup: out.soup, normals: out.normals, facets: out.facets, edges: out.edges, stats: out.stats,
     scene, textured: !!scene, materials: mats, color: null, topo: out.topo, bvh: null, ms: performance.now() - t0,
   }
 }

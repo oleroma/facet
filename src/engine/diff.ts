@@ -11,7 +11,7 @@
 //      flat face shows as no change at all.
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
-import { EdgeMap, Features, hash3, shells, tableSize, type Topo } from './mesh'
+import { EdgeMap, facetNormals, Features, hash3, shells, tableSize, type Topo } from './mesh'
 
 export const KIND = { fresh: 0, moved: 1, topo: 2 } as const
 
@@ -21,6 +21,8 @@ export interface Side {
   /** Subdivided triangles of every other face, unshared corners. */
   pos: Float32Array
   nrm: Float32Array
+  /** Normal of the original triangle. */
+  face: Float32Array
   /** Signed distance to the other surface: above 0 is outside it. */
   dev: Float32Array
   /** Where this point is on the other version. */
@@ -56,6 +58,10 @@ export interface DiffResult {
   cell: number
   /** Set when the whole model was only moved or turned. */
   rigid: { move: [number, number, number]; angle: number; matrix: number[] } | null
+  /** Faces that differ in shape, leaving out those that only got other triangles, and the share of the new surface that is unchanged. */
+  shown: { added: number; removed: number; moved: number; same: number }
+  /** Set when the model was meshed again: differences below this may come from the triangles alone. */
+  noise: number
   identical: boolean
   /** Nothing paired up at all: these are probably different models. */
   unrelated: boolean
@@ -76,6 +82,9 @@ export class Probe {
   private p = new Vector3()
   private hit = { point: new Vector3(), distance: 0, faceIndex: 0 }
   x = 0; y = 0; z = 0
+  /** Facet error per vertex, if it matters, and its value at the last closest point. */
+  slack: Float32Array | null = null
+  s = 0
   constructor(public t: Topo, bvh?: MeshBVH) {
     this.bvh = bvh ?? makeBVH(t)
     // Angle-weighted vertex normals give the right sign next to corners.
@@ -97,11 +106,13 @@ export class Probe {
     const p = this.p.set(x, y, z)
     let r = this.bvh.closestPointToPoint(p, this.hit as any, 0, limit)
     if (!r) r = this.bvh.closestPointToPoint(p, this.hit as any)
+    this.s = 0
     if (!r) { this.x = x; this.y = y; this.z = z; return 0 }
     const q = r.point
     this.x = q.x; this.y = q.y; this.z = q.z
     const d = r.distance
     if (d === 0) return 0
+    const S = this.slack
     const t = this.t, P = t.pos, f = r.faceIndex
     const ia = t.idx[f * 3], ib = t.idx[f * 3 + 1], ic = t.idx[f * 3 + 2]
     const a = ia * 3, b = ib * 3, c = ic * 3
@@ -115,6 +126,7 @@ export class Probe {
     if (den > 0) {
       const v = (d11 * d20 - d01 * d21) / den, w = (d00 * d21 - d01 * d20) / den, u = 1 - v - w
       const E = 1e-4
+      if (S) this.s = Math.max(0, S[ia] * u + S[ib] * v + S[ic] * w)
       const zu = u < E, zv = v < E, zw = w < E
       const vert = zv && zw ? ia : zu && zw ? ib : zu && zv ? ic : -1
       if (vert >= 0) { nx = this.vn[vert * 3]; ny = this.vn[vert * 3 + 1]; nz = this.vn[vert * 3 + 2] }
@@ -125,6 +137,45 @@ export class Probe {
     }
     return (x - q.x) * nx + (y - q.y) * ny + (z - q.z) * nz >= 0 ? d : -d
   }
+}
+
+/** How many facet errors two surfaces may be apart and still count as the same curve. */
+const FACET = 2
+
+/**
+ * How far the flat triangles around each vertex are from the smooth surface they stand for.
+ *
+ * Exporting a curved surface again gives other triangles, and the two sets differ by about this much
+ * everywhere although the design did not change. Sharp edges are not taken for curves, so flat faces have none.
+ */
+export function facetError(t: Topo): Float32Array {
+  const out = new Float32Array(t.nV), curved: number[] = []
+  const cos = Math.cos((40 * Math.PI) / 180), N = t.faceN, P = t.pos
+  for (let h = 0; h < t.idx.length; h++) {
+    const o = t.twin[h]
+    if (o < h) continue
+    const f = Math.floor(h / 3), g = Math.floor(o / 3)
+    const dot = N[f * 3] * N[g * 3] + N[f * 3 + 1] * N[g * 3 + 1] + N[f * 3 + 2] * N[g * 3 + 2]
+    if (dot > 0.9999999 || dot < cos) continue
+    const u = t.idx[h], v = t.idx[EdgeMap.nxt(h)]
+    const l = Math.hypot(P[u * 3] - P[v * 3], P[u * 3 + 1] - P[v * 3 + 1], P[u * 3 + 2] - P[v * 3 + 2])
+    // The narrower face is the one that follows the curve; the other may be a flat face it runs into.
+    const w = l > 0 ? (2 * Math.min(t.faceArea[f], t.faceArea[g])) / l : 0
+    const sag = (w / 2) * Math.tan(Math.acos(Math.min(1, dot)) / 4)
+    if (sag > out[u]) out[u] = sag
+    if (sag > out[v]) out[v] = sag
+    curved.push(u, v)
+  }
+  // Slivers along a cut are narrower than the curve they lie on, so take the largest value nearby.
+  for (let ring = 0; ring < 3; ring++) {
+    const last = out.slice()
+    for (let i = 0; i < curved.length; i += 2) {
+      const u = curved[i], v = curved[i + 1]
+      if (last[u] > out[v]) out[v] = last[u]
+      if (last[v] > out[u]) out[u] = last[v]
+    }
+  }
+  return out
 }
 
 /** Unique positions looked up with a small tolerance. */
@@ -286,11 +337,22 @@ class F32 {
   done() { return this.a.slice(0, this.n) }
 }
 
+/** Differences up to this size are not worth showing: rounding, or the triangles of a model that was meshed again. */
+export const noiseFloor = (r: Pick<DiffResult, 'diag' | 'noise'>) => Math.max(r.diag * 1e-5, r.noise)
+
+/** A high value of the facet error on the curved parts, leaving out a few extreme ones. */
+function typical(slack: Float32Array) {
+  const v = slack.filter((x) => x > 0).sort()
+  return v[Math.floor(v.length * 0.9)] ?? 0
+}
+
 export interface DiffOptions {
   /** Distances up to this are noise. */
   tol: number
   /** Triangles to spend per side on measuring changed faces. */
   budget?: number
+  /** Leave out differences that come from new triangles on an unchanged curve. On unless set to false. */
+  clean?: boolean
   progress?: (done: number) => void
 }
 
@@ -312,19 +374,37 @@ export function diff(A: Topo, B: Topo, nrmA: Int16Array, nrmB: Int16Array, opt: 
     const s = exact[a] && exact[b] && exact[c] ? 0 : 1
     stA[f] = s; stB[g] = s
   }
+  let moved = 0, lone = 0
+  for (const s of stA) { if (s === 1) moved++; else if (s === 2) lone++ }
+  for (const s of stB) if (s === 2) lone++
+  const none = !moved && !lone
+  const pa = none ? null : probes?.a ?? new Probe(A)
+  const pb = none ? null : probes?.b ?? new Probe(B)
+  // Unless nearly every face kept its counterpart, the model was meshed again, at least in part,
+  // and curved surfaces differ by their facets.
+  const remeshed = opt.clean !== false && lone > 0 && moved <= lone * 4
+  const sa = remeshed ? facetError(A) : null, sb = remeshed ? facetError(B) : null
+  if (pa) pa.slack = sa
+  if (pb) pb.slack = sb
+  if (sa && pb) {
+    // A vertex that only slid along the curve is another vertex of the same surface, not one that moved.
+    for (let a = 0; a < A.nV; a++) {
+      if (ab[a] < 0 || exact[a]) continue
+      if (Math.abs(pb.at(A.pos[a * 3], A.pos[a * 3 + 1], A.pos[a * 3 + 2])) <= FACET * (sa[a] + pb.s)) { ba[ab[a]] = -1; ab[a] = -1 }
+    }
+    const recheck = (t: Topo, st: Uint8Array, m: Int32Array) => { for (let f = 0; f < t.nT; f++) if (st[f] === 1 && (m[t.idx[f * 3]] < 0 || m[t.idx[f * 3 + 1]] < 0 || m[t.idx[f * 3 + 2]] < 0)) st[f] = 2 }
+    recheck(A, stA, ab); recheck(B, stB, ba)
+  }
   const counts: Counts = { vSame: 0, vMoved: 0, vAdded: 0, vRemoved: 0, fSame: 0, fMoved: 0, fAdded: 0, fRemoved: 0 }
   for (let a = 0; a < A.nV; a++) { if (ab[a] < 0) counts.vRemoved++; else if (exact[a]) counts.vSame++; else counts.vMoved++ }
   for (let b = 0; b < B.nV; b++) if (ba[b] < 0) counts.vAdded++
   for (const s of stA) { if (s === 0) counts.fSame++; else if (s === 1) counts.fMoved++; else counts.fRemoved++ }
   for (const s of stB) if (s === 2) counts.fAdded++
 
-  const none = !counts.fMoved && !counts.fAdded && !counts.fRemoved
-  const pa = none ? null : probes?.a ?? new Probe(A)
-  const pb = none ? null : probes?.b ?? new Probe(B)
   opt.progress?.(0.3)
   const L = diag / 90
-  const a = side(A, nrmA, stA, B, pb, ab, exact, L, opt, (x) => opt.progress?.(0.3 + x * 0.35))
-  const b = side(B, nrmB, stB, A, pa, ba, exactB, L, opt, (x) => opt.progress?.(0.65 + x * 0.35))
+  const a = side(A, nrmA, stA, B, pb, ab, exact, sa, L, opt, (x) => opt.progress?.(0.3 + x * 0.35))
+  const b = side(B, nrmB, stB, A, pa, ba, exactB, sb, L, opt, (x) => opt.progress?.(0.65 + x * 0.35))
 
   let maxDev = 0, maxMove = 0
   for (const s of [a.side, b.side]) for (let i = 0; i < s.dev.length; i++) { const d = Math.abs(s.dev[i]); if (d > maxDev) maxDev = d }
@@ -333,17 +413,18 @@ export function diff(A: Topo, B: Topo, nrmA: Int16Array, nrmB: Int16Array, opt: 
     maxMove = Math.max(maxMove, Math.hypot(A.pos[i * 3] - B.pos[j * 3], A.pos[i * 3 + 1] - B.pos[j * 3 + 1], A.pos[i * 3 + 2] - B.pos[j * 3 + 2]))
   }
   return {
-    a: a.side, b: b.side, counts, maxDev, maxMove, diag,
+    a: a.side, b: b.side, counts, shown: { added: b.fresh, removed: a.fresh, moved: b.moved, same: b.same }, maxDev, maxMove, diag,
     cell: Math.max(a.L, b.L) * 1.25,
     rigid: none ? null : findRigid(A, B, ab, exact, diag),
-    identical: none, unrelated: counts.vSame + counts.vMoved < 0.02 * Math.min(A.nV, B.nV),
+    noise: sa && sb ? typical(sa) + typical(sb) : 0,
+    identical: none, unrelated: b.same < 0.2 && counts.vSame + counts.vMoved < 0.02 * Math.min(A.nV, B.nV),
     ms: performance.now() - t0,
   }
 }
 
-function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | null, map: Int32Array, exact: Uint8Array, L0: number, opt: DiffOptions, progress: (x: number) => void) {
+function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | null, map: Int32Array, exact: Uint8Array, slack: Float32Array | null, L0: number, opt: DiffOptions, progress: (x: number) => void) {
   const { tol } = opt
-  const budget = opt.budget ?? 260_000
+  const budget = opt.budget ?? 60_000
   const P = T.pos
   let nSame = 0, nDiff = 0, area = 0, perim = 0
   for (let f = 0; f < T.nT; f++) {
@@ -355,12 +436,20 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
   // Coarsen the sampling until it fits the budget.
   let L = L0
   while (nDiff && nDiff + (4 * area) / (L * L) + perim / L > budget && L < L0 * 200) L *= 1.25
-  const fine = L / 6
+  const fine = L0 / 9
   const same = new Uint32Array(nSame * 3)
-  const pos = new F32(), nor = new F32(), dev = new F32(), to = new F32()
+  const facets = facetNormals(T)
+  const pos = new F32(), nor = new F32(), fac = new F32(), dev = new F32(), to = new F32()
   const paired: number[] = []
   const faceMax = new Float32Array(T.nT)
 
+  // Within the facet error of both meshes together, two surfaces count as the same.
+  // Just above it the distance rises quickly to its true value, so the border of a change has no steps.
+  const quiet = (d: number, own: number) => {
+    if (!slack) return d
+    const lim = FACET * (own + probe!.s), x = Math.abs(d)
+    return x <= lim ? 0 : x < 2 * lim ? Math.sign(d) * 2 * (x - lim) : d
+  }
   // Distances at mesh vertices are shared by all faces around them.
   const vd = new Float32Array(T.nV).fill(NaN)
   const vc = new Float32Array(T.nV * 3)
@@ -370,10 +459,11 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
     if (exact[v] || !probe) { vd[v] = 0; vc[v * 3] = x; vc[v * 3 + 1] = y; vc[v * 3 + 2] = z; return }
     let lim = Infinity
     if (map[v] >= 0) { const m = map[v] * 3; lim = Math.hypot(O.pos[m] - x, O.pos[m + 1] - y, O.pos[m + 2] - z) * 1.0001 + 1e-9 }
-    vd[v] = probe.at(x, y, z, lim)
+    vd[v] = quiet(probe.at(x, y, z, lim), slack ? slack[v] : 0)
     vc[v * 3] = probe.x; vc[v * 3 + 1] = probe.y; vc[v * 3 + 2] = probe.z
   }
 
+  let ids = [0, 0, 0]
   // Point layout on the stack: xyz, barycentric, distance, closest xyz.
   type Pt = [number, number, number, number, number, number, number, number, number, number]
   const mid = (a: Pt, b: Pt): Pt => {
@@ -381,8 +471,11 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
     const s = a[0] < b[0] || (a[0] === b[0] && (a[1] < b[1] || (a[1] === b[1] && a[2] <= b[2])))
     const p = s ? a : b, q = s ? b : a
     const x = (p[0] + q[0]) / 2, y = (p[1] + q[1]) / 2, z = (p[2] + q[2]) / 2
-    const d = probe!.at(x, y, z)
-    return [x, y, z, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, (a[5] + b[5]) / 2, d, probe!.x, probe!.y, probe!.z]
+    const u = (a[3] + b[3]) / 2, v = (a[4] + b[4]) / 2, w = (a[5] + b[5]) / 2
+    // The surface near either end bounds the search, which makes it many times faster.
+    const near = Math.sqrt(Math.min((x - a[7]) ** 2 + (y - a[8]) ** 2 + (z - a[9]) ** 2, (x - b[7]) ** 2 + (y - b[8]) ** 2 + (z - b[9]) ** 2))
+    const d = quiet(probe!.at(x, y, z, near * 1.0001 + 1e-9), slack ? slack[ids[0]] * u + slack[ids[1]] * v + slack[ids[2]] * w : 0)
+    return [x, y, z, u, v, w, d, probe!.x, probe!.y, probe!.z]
   }
   const long = (a: Pt, b: Pt, lim: number) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 > lim * lim
   let out = 0, s = 0, seen = 0
@@ -392,12 +485,13 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
     if (st[f] === 0) { same[s++] = c0; same[s++] = c0 + 1; same[s++] = c0 + 2; continue }
     if ((++seen & 1023) === 0) progress(seen / nDiff)
     const isPaired = st[f] === 1
-    const ids = [T.idx[c0], T.idx[c0 + 1], T.idx[c0 + 2]]
+    ids = [T.idx[c0], T.idx[c0 + 1], T.idx[c0 + 2]]
     for (let k = 0; k < 3; k++) {
       const v = ids[k]
       vertex(v)
       stack.push([P[v * 3], P[v * 3 + 1], P[v * 3 + 2], k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0, vd[v], vc[v * 3], vc[v * 3 + 1], vc[v * 3 + 2]])
     }
+    const whole = stack.slice(), mark = [pos.n, nor.n, fac.n, dev.n, to.n, paired.length, out]
     const emit = (p: Pt) => {
       pos.push(p[0], p[1], p[2])
       const u = p[3], v = p[4], w = p[5]
@@ -405,6 +499,7 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
       const x = nrm[n0] * u + nrm[n0 + 4] * v + nrm[n0 + 8] * w, y = nrm[n0 + 1] * u + nrm[n0 + 5] * v + nrm[n0 + 9] * w, z = nrm[n0 + 2] * u + nrm[n0 + 6] * v + nrm[n0 + 10] * w
       const l = Math.hypot(x, y, z) || 1
       nor.push(x / l, y / l, z / l)
+      fac.push(facets[n0] / 32767, facets[n0 + 1] / 32767, facets[n0 + 2] / 32767)
       dev.push(p[6])
       if (isPaired) {
         const a = map[ids[0]] * 3, b = map[ids[1]] * 3, c = map[ids[2]] * 3
@@ -418,7 +513,7 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
       const c = stack.pop()!, b = stack.pop()!, a = stack.pop()!
       // Triangles on the border between changed and unchanged get split further, so the border is sharp.
       const na = Math.abs(a[6]) > tol, nb = Math.abs(b[6]) > tol, nc = Math.abs(c[6]) > tol
-      const lim = (na !== nb || nb !== nc) && out < budget * 2 ? fine : L
+      const lim = (na !== nb || nb !== nc) && out < budget * 4 ? fine : L
       const x = long(a, b, lim), y = long(b, c, lim), z = long(c, a, lim)
       if (!x && !y && !z) { emit(a); emit(b); emit(c); out++; continue }
       const m = x ? mid(a, b) : null, n = y ? mid(b, c) : null, o = z ? mid(c, a) : null
@@ -429,6 +524,12 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
       else if (m) stack.push(a, m, c, m, b, c)
       else if (n) stack.push(a, b, n, a, n, c)
       else stack.push(a, b, o!, o!, b, c)
+    }
+    // Nothing found on this face: one triangle is enough to draw it.
+    if (faceMax[f] <= tol) {
+      ;[pos.n, nor.n, fac.n, dev.n, to.n, paired.length, out] = mark
+      for (const p of whole) emit(p)
+      out++
     }
   }
 
@@ -446,6 +547,17 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
     if (map[v] >= 0) { const m = map[v] * 3; dst.push(O.pos[m], O.pos[m + 1], O.pos[m + 2]) }
     else { vertex(v); dst.push(vc[v * 3], vc[v * 3 + 1], vc[v * 3 + 2]) }
   }
+  // A big face can hold a change far away from this edge, so look at the surface right beside it.
+  const beside = (h: number) => {
+    const f = Math.floor(h / 3)
+    if (faceMax[f] <= tol || !probe) return faceMax[f]
+    const a = T.idx[h] * 3, b = T.idx[EdgeMap.nxt(h)] * 3, c = T.idx[EdgeMap.prv(h)] * 3
+    const len = Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2])
+    const k = Math.min(1 / 3, len > 0 ? (L / 3) / ((2 * T.faceArea[f]) / len || 1) : 1 / 3)
+    const at = (i: number) => ((P[a + i] + P[b + i]) / 2) * (1 - k) + P[c + i] * k
+    const own = slack ? ((slack[a / 3] + slack[b / 3]) / 2) * (1 - k) + slack[c / 3] * k : 0
+    return Math.abs(quiet(probe.at(at(0), at(1), at(2)), own)) > tol ? faceMax[f] : 0
+  }
   for (let h = 0; h < T.idx.length; h++) {
     const f = Math.floor(h / 3), o = T.twin[h]
     const g = o >= 0 ? Math.floor(o / 3) : -1
@@ -454,9 +566,8 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
     const u = T.idx[h], v = T.idx[EdgeMap.nxt(h)]
     if (exact[u] && exact[v] && (O.edges.find(map[u], map[v]) >= 0 || O.edges.find(map[v], map[u]) >= 0)) continue
     const feat = features.has(h)
-    const x = faceMax[f], y = g >= 0 ? faceMax[g] : x
     let val: number
-    if (feat) val = Math.max(x, y, moveOf(u), moveOf(v))
+    if (feat) val = Math.max(beside(h), o >= 0 ? beside(o) : 0, moveOf(u), moveOf(v))
     else { vertex(u); vertex(v); val = Math.min(Math.abs(vd[u]), Math.abs(vd[v])) }
     edges.push(P[u * 3], P[u * 3 + 1], P[u * 3 + 2], P[v * 3], P[v * 3 + 1], P[v * 3 + 2])
     target(u, edgeTo); target(v, edgeTo)
@@ -475,11 +586,22 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
     pointVal.push(Math.max(Math.abs(vd[v]), map[v] >= 0 ? moveOf(v) : near[v]))
     pointKind.push(map[v] >= 0 ? KIND.moved : KIND.fresh)
   }
+  let fresh = 0, moved = 0, same0 = 0, all = 0
+  for (let f = 0; f < T.nT; f++) {
+    all += T.faceArea[f]
+    if (st[f] === 0) same0 += T.faceArea[f]
+    else if (faceMax[f] > tol) { if (st[f] === 1) moved++; else fresh++ }
+  }
+  for (let i = 0, d = dev.a, p = pos.a; i < dev.n; i += 3) {
+    if (Math.max(Math.abs(d[i]), Math.abs(d[i + 1]), Math.abs(d[i + 2])) > tol) continue
+    const o = i * 3, ux = p[o + 3] - p[o], uy = p[o + 4] - p[o + 1], uz = p[o + 5] - p[o + 2], vx = p[o + 6] - p[o], vy = p[o + 7] - p[o + 1], vz = p[o + 8] - p[o + 2]
+    same0 += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2
+  }
   progress(1)
   return {
-    L,
+    L, fresh, moved, same: same0 >= all * (1 - 1e-6) ? 1 : same0 / all,
     side: {
-      same, pos: pos.done(), nrm: nor.done(), dev: dev.done(), to: to.done(), paired: new Uint8Array(paired),
+      same, pos: pos.done(), nrm: nor.done(), face: fac.done(), dev: dev.done(), to: to.done(), paired: new Uint8Array(paired),
       edges: edges.done(), edgeTo: edgeTo.done(), edgeVal: edgeVal.done(),
       points: points.done(), pointTo: pointTo.done(), pointVal: pointVal.done(), pointKind: new Uint8Array(pointKind),
     } satisfies Side,

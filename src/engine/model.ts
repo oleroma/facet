@@ -13,6 +13,8 @@ export interface Model {
   up: 'y' | 'z'
   soup: Float32Array
   normals: Int16Array
+  /** Like normals, but each triangle flat. */
+  facets: Int16Array
   edges: Float32Array
   stats: Stats
   /** Original materials and textures, for formats that have them. */

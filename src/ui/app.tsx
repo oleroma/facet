@@ -6,6 +6,7 @@ import {
 import * as st from '../store'
 import { set, settings } from '../store'
 import { host, type Revision } from '../host'
+import { noiseFloor } from '../engine/diff'
 import { HOME, Viewer, type Mode, type Shade } from '../view/viewer'
 import { Overlay, kindName, points } from './overlay'
 import { ago, bytes, int, num, Seg, Slider, Tip, Toggle } from './bits'
@@ -218,13 +219,13 @@ function Corner() {
 
 function Summary() {
   const d = st.diff.value!, r = st.regs.value, s = settings.value, mats = st.matDiff.value
-  const c = d.counts, tol = s.tol
+  const c = d.shown, tol = s.tol
   const shape = d.maxDev > tol
   const head = d.identical ? (mats.length ? 'Same geometry, different materials' : 'No difference')
     : d.unrelated && !st.aligned.value && !d.rigid ? 'These versions share almost no geometry'
     : d.rigid ? (d.rigid.angle > 0.002 ? 'The whole model was turned and moved' : 'The whole model was moved')
     : !shape ? 'Same shape, different triangles' : `${r.length >= 200 ? 'Over 200' : r.length} ${r.length === 1 ? 'place' : 'places'} changed`
-  const pct = c.fSame / Math.max(1, st.model.value!.stats.triangles)
+  const pct = d.shown.same
   const dv = st.model.value!.stats.volume - st.oldModel.value!.stats.volume
   const solid = st.model.value!.stats.watertight && st.oldModel.value!.stats.watertight
   return (
@@ -236,9 +237,10 @@ function Summary() {
       {st.aligned.value && <button class="ghosty line on" onClick={() => st.compare(st.oldId.value!, st.newId.value)}><Crosshair size={14} />Lined up. Undo</button>}
       {!d.identical && (
         <ul class="tally">
-          <li class="add"><b>{int(c.fAdded)}</b> new faces</li><li class="del"><b>{int(c.fRemoved)}</b> removed</li><li class="mod"><b>{int(c.fMoved)}</b> moved</li><li><b>{pct >= 0.9995 ? '>99.9' : (pct * 100).toFixed(1)}%</b> untouched</li>
+          <li class="add"><b>{int(c.added)}</b> new faces</li><li class="del"><b>{int(c.removed)}</b> removed</li><li class="mod"><b>{int(c.moved)}</b> moved</li><li><b>{pct >= 0.9995 && pct < 1 ? '>99.9' : (pct * 100).toFixed(1)}%</b> unchanged</li>
         </ul>
       )}
+      {d.noise > 0 && tol >= d.noise * 0.999 && <p title="The model was exported with other triangles. Curved surfaces differ by about this much without any change to the design.">Ignoring up to {num(d.noise)}, from new triangles</p>}
       {solid && Math.abs(dv) > st.model.value!.stats.volume * 1e-7 && <p>Volume {dv > 0 ? '+' : '−'}{num(Math.abs(dv))}</p>}
       {mats.slice(0, 4).map((m) => <p class="mat"><b>{m.name}</b> {m.what}</p>)}
       {mats.length > 4 && <p class="mat">and {mats.length - 4} more materials</p>}
@@ -290,7 +292,7 @@ function CompareBar() {
         {(s.mode === 'changes' || s.mode === 'heat') && <Slider label="Exaggerate" value={s.exaggerate} min={1} max={100} log reset={1} show={(v) => (v < 1.02 ? 'Off' : `×${v < 10 ? v.toFixed(1) : Math.round(v)}`)} on={(v) => set({ exaggerate: v < 1.02 ? 1 : v })} />}
         {blended(s.mode) && s.mode !== 'morph' && <Slider label="Unchanged" value={s.fade} min={0} max={1} step={0.01} reset={1} show={(v) => `${Math.round(v * 100)}%`} on={(v) => set({ fade: v })} />}
         {s.mode === 'blink' && <Slider label="Speed" value={1400 - s.blinkMs} min={200} max={1250} show={(v) => `${((1400 - v) / 1000).toFixed(2)} s`} on={(v) => set({ blinkMs: 1400 - v })} />}
-        <Slider label="Ignore below" value={Math.max(s.tol, lo)} min={lo} max={hi} log reset={d.diag * 1e-5} on={st.setTolerance} />
+        <Slider label="Ignore below" value={Math.max(s.tol, lo)} min={lo} max={hi} log reset={noiseFloor(d)} on={st.setTolerance} />
         <span class="hint"><kbd>Space</kbd> hold for old</span>
       </div>
     </div>
@@ -390,13 +392,14 @@ function ViewPanel() {
   const [warm, setWarm] = useState(false)
   useEffect(() => { host.settings().then((x) => setWarm(x.keepWarm)) }, [])
   const T = (k: keyof typeof s, label: string, hint?: string) => <Toggle label={label} hint={hint} on={s[k] as boolean} set={(v) => set({ [k]: v } as any)} />
-  const quality = s.msaa === 2 && s.samples === 1 ? 'fast' : s.msaa === 4 && s.samples === 24 && s.scale === 1 ? 'good' : s.msaa === 8 && s.samples === 64 ? 'best' : 'own'
+  const is = (l: object) => Object.entries(l).every(([k, v]) => (s as any)[k] === v)
   return (
     <aside class="view">
       <div class="tabs"><b>View</b><button class="other" onClick={() => { set({ ...st.DEFAULTS, tol: s.tol, range: s.range, dark: s.dark, mode: s.mode }) }}><RotateCcw size={13} />Reset</button></div>
       <div class="list">
-        <section><h3>Quality</h3>
-          <Seg value={quality as string} items={[['fast', 'Fast'], ['good', 'Balanced'], ['best', 'Best']]} on={(v) => set(v === 'fast' ? { msaa: 2, samples: 1, ao: 0, scale: 1 } : v === 'good' ? { msaa: 4, samples: 24, ao: 0.7, scale: 1 } : { msaa: 8, samples: 64, ao: 0.8, scale: 1 })} />
+        <section><h3>Look</h3>
+          <Seg value={is(st.CLEAN) ? 'clean' : is(st.DETAILED) ? 'detailed' : 'own'} items={[['clean', 'Clean'], ['detailed', 'Detailed']]} on={(v) => set(v === 'clean' ? st.CLEAN : st.DETAILED)} />
+          <p class="about">Clean is the fastest and shows changes only. Detailed adds shadows, corner shading and markers.</p>
           <Seg label="Antialiasing" value={s.msaa} items={[[0, 'Off'], [2, '2×'], [4, '4×'], [8, '8×']]} on={(v) => set({ msaa: v })} />
           <Seg label="Refine when still" value={s.samples} items={[[1, 'Off'], [8, '8'], [24, '24'], [64, '64']]} on={(v) => set({ samples: v })} />
           <Seg label="Resolution" value={s.scale} items={[[0.5, '50%'], [0.75, '75%'], [1, '100%'], [1.5, '150%']]} on={(v) => set({ scale: v })} />
@@ -427,7 +430,8 @@ function ViewPanel() {
         </section>
         <section><h3>Differences</h3>
           <Seg label="Colours" value={s.palette} items={[['git', 'Git'], ['safe', 'Colour-blind'], ['neon', 'Neon']]} on={(v) => set({ palette: v })} />
-          {T('pins', 'Numbered markers')}{T('diffEdges', 'Changed edges')}{T('diffPoints', 'Changed points')}{T('travel', 'Lines from old to new points')}{T('ghost', 'Removed material')}{T('xrayChanges', 'Show changes through the model')}
+          {T('tinyPins', 'Point out tiny changes', 'A numbered ring around changes too small to notice')}{T('pins', 'Number every change')}{T('diffEdges', 'Changed edges')}{T('diffPoints', 'Changed points')}{T('travel', 'Lines from old to new points')}{T('ghost', 'Removed material')}{T('xrayChanges', 'Show changes through the model')}
+          <Toggle label="Count new triangles as changes" hint="Also show the small differences that a new export causes on curved surfaces" on={s.meshNoise} set={(v) => { set({ meshNoise: v }); if (st.oldId.value) st.compare(st.oldId.value, st.newId.value, { align: st.aligned.value }) }} />
           {T('topo', 'Re-triangulated faces', 'Faces whose triangles changed while the shape did not')}{T('heatSigned', 'Heatmap shows direction', 'Blue is inside the old surface, red is outside')}
         </section>
         <section><h3>App</h3>

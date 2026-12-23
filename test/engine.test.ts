@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BoxGeometry, SphereGeometry, TorusKnotGeometry } from 'three'
 import { cornerNormals, featureEdges, stats, topo, type Flat } from '../src/engine/mesh'
-import { diff, regions, align, Probe, apply } from '../src/engine/diff'
+import { noiseFloor, diff, regions, align, Probe, apply } from '../src/engine/diff'
 import { parseOBJ, parseSTL } from '../src/engine/parse'
 import { flatOf, join, plate } from '../src/engine/shapes'
 
@@ -165,5 +165,28 @@ describe('outline edges on imperfect meshes', () => {
     const seen = new Set<string>()
     for (let i = 0; i < e.length; i += 6) seen.add([0, 1, 2].map((k) => ((e[i + k] + e[i + k + 3]) / 2).toFixed(2)).join())
     expect(seen.size).toBe(12)
+  })
+})
+
+describe('a curved model that was exported again', () => {
+  // A plate with a round hole, meshed with other triangles, and in the second pair with a wider hole as well.
+  const ring = (n: number, r = 6) => flatOf(plate(60, 40, 5, [{ x: -12, y: 0, r: 8, n }, { x: 14, y: 0, r, n }]))
+  it('shows nothing where only the triangles changed', () => {
+    const { r } = run(ring(64), ring(75))
+    expect(r.shown).toMatchObject({ added: 0, removed: 0, moved: 0, same: 1 })
+    expect(r.noise).toBeGreaterThan(0)
+    expect(regions(r, noiseFloor(r)).length).toBe(0)
+  })
+  it('still shows a hole that grew by a little', () => {
+    const { r } = run(ring(64), ring(75, 6.1))
+    const reg = regions(r, noiseFloor(r))
+    expect(reg.length).toBe(1)
+    expect(reg[0].center[0]).toBeCloseTo(14, 0)
+    expect(reg[0].maxDev).toBeCloseTo(0.1, 1)
+    expect(r.shown.same).toBeGreaterThan(0.9)
+  })
+  it('keeps every difference when asked to', () => {
+    const a = ring(64), b = ring(75), A = topo(a), B = topo(b)
+    expect(diff(A, B, cornerNormals(a, A), cornerNormals(b, B), { tol: 1e-4, clean: false }).maxDev).toBeGreaterThan(0.001)
   })
 })

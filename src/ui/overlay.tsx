@@ -55,8 +55,10 @@ export function Overlay() {
         used.push({ x: p.x + dx, y: p.y - up / 2 })
         el.style.setProperty('--dx', dx + 'px')
         el.dataset.small = size <= 60 ? '1' : '0'
-        el.style.visibility = out ? 'hidden' : 'visible'
-        el.dataset.hid = !v.controls.dragging && list.length <= 60 && v.occluded(at.set(...r.peak).applyMatrix4(v.root.matrixWorld)) ? '1' : '0'
+        const cfg = st.settings.peek(), tiny = size < 40
+        const hid = !v.controls.dragging && list.length <= 60 && v.occluded(at.set(...r.peak).applyMatrix4(v.root.matrixWorld))
+        el.style.visibility = out || !(cfg.pins || (cfg.tinyPins && tiny)) || (hid && !cfg.xrayChanges) ? 'hidden' : 'visible'
+        el.dataset.hid = hid ? '1' : '0'
       }
       if (side) v.controls.update(W / H)
     }
@@ -157,7 +159,7 @@ export function Overlay() {
     st.viewer.invalidate()
   }
   const live = { onPointerDown: (e: PointerEvent) => { (e.currentTarget as Element).setPointerCapture(e.pointerId) }, onPointerMove: (e: PointerEvent) => { if (e.buttons) swipe(e) } }
-  const pinsOn = cmp && s.pins && !st.holdOld.value && s.mode !== 'blink'
+  const pinsOn = cmp && (s.pins || s.tinyPins) && !st.holdOld.value && s.mode !== 'blink'
   const list = pinsOn ? st.regs.value.slice(0, 60) : []
   pins.current.length = list.length
   return (

@@ -1,7 +1,7 @@
 // GLSL shared by the viewer. All sizes are in device pixels, all distances in model units.
 
 export const COMMON = /* glsl */ `
-uniform float uTol, uRange, uWarp, uFrame, uTopo, uK;
+uniform float uTol, uRange, uWarp, uFrame, uTopo, uFine, uK;
 uniform vec3 uAdd, uDel, uMod, uTopoC;
 uniform int uHeat;
 float hash12(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
@@ -25,6 +25,8 @@ export const VERT_HEAD = /* glsl */ `
 ${COMMON}
 varying vec3 vBary;
 varying vec3 vWorldP;
+attribute vec3 face;
+uniform float uFlat;
 #ifdef DIFF
 attribute float dev;
 attribute vec3 to;
@@ -32,6 +34,12 @@ attribute float paired;
 varying float vDev, vPaired;
 uniform float uMorph, uOld;
 #endif
+`
+
+// The flat normal comes from the mesh. Taking it from screen derivatives leaves specks along the edges of triangles.
+export const VERT_NORMAL = /* glsl */ `
+#include <beginnormal_vertex>
+if(uFlat>.5) objectNormal=face;
 `
 
 export const VERT_BEGIN = /* glsl */ `
@@ -51,7 +59,7 @@ ${COMMON}
 varying vec3 vBary;
 varying vec3 vWorldP;
 uniform int uShade;          // 0 studio 1 clay 2 metal 3 zebra 4 normals 5 flat
-uniform float uFlat, uWire, uPx, uAlpha, uTint, uBackMark, uGhost, uXray, uSectionOn, uMix;
+uniform float uFlat, uWire, uPx, uTint, uBackMark, uGhost, uXray, uSectionOn, uShared;
 uniform vec3 uWireC, uCap, uSideTint;
 uniform float uSideAmt;
 #ifdef DIFF
@@ -73,9 +81,6 @@ vec3 metal(vec3 n, vec3 v){
 
 export const FRAG_CLIP = /* glsl */ `
 #include <clipping_planes_fragment>
-#ifndef DIFF
-if(uAlpha<1. && hash12(gl_FragCoord.xy+uFrame*17.31)>=uAlpha) discard;
-#endif
 `
 
 export const FRAG_COLOR = /* glsl */ `
@@ -88,9 +93,7 @@ float tintOn=1.;
   bool grow=(uOld>.5)?vDev<0.:vDev>0.;
   // Old surface inside the new shape is buried under added material; only the part outside is "gone".
   if(uGhost>.5 && (on<=0. || grow)) discard;
-  // Where both surfaces coincide, one of them is enough: keep the new one solid and drop the old.
-  if(uMix>.5){ if(on<.5){ if(uOld>.5) discard; } else if(hash12(gl_FragCoord.xy+uFrame*17.31)>=uAlpha) discard; }
-  tintOn=uMix>.5?on:1.;
+  tintOn=uShared>.5?on:1.;
   gK=level(max(ad,uTol*1.0001))*on;
   gHue=hot(grow?uAdd:uDel,gK);
   if(uHeat==1){ float s=sign(vDev)*(uOld>.5?-1.:1.)*pow(clamp(ad/uRange,0.,1.),.7); diffuseColor.rgb=mix(diffuseColor.rgb,diverge(s),on); }
@@ -106,7 +109,9 @@ diffuseColor.rgb=mix(diffuseColor.rgb,uSideTint,uSideAmt*tintOn);
 
 export const FRAG_NORMAL = /* glsl */ `
 #include <normal_fragment_begin>
-if(uFlat>.5 || uWarp!=1.){ normal=normalize(cross(dFdx(vViewPosition),dFdy(vViewPosition))); nonPerturbedNormal=normal; }
+// Rounding can turn a triangle thinner than a pixel around; its own normal still knows the outside.
+if(uFlat>.5){ normal=normalize(vNormal); if(dot(normal,vViewPosition)<0.) normal=-normal; nonPerturbedNormal=normal; }
+if(uWarp!=1.){ normal=normalize(cross(dFdx(vViewPosition),dFdy(vViewPosition))); nonPerturbedNormal=normal; }
 `
 
 export const FRAG_OUT = /* glsl */ `
@@ -134,8 +139,7 @@ export const FRAG_OUT = /* glsl */ `
   }
   float f=1.-abs(dot(N,V));
   if(uGhost>.5){
-    float h=smoothstep(.3,.7,abs(fract((gl_FragCoord.x-gl_FragCoord.y)/(8.*uPx))-.5)*2.);
-    diffuseColor.a=clamp(.16+.2*gK+.16*h+.4*f*f,0.,.9)*opacity; outgoingLight=gHue*(.55+.5*f+.35*gK);
+    diffuseColor.a=clamp(.24+.2*gK+.4*f*f,0.,.9)*opacity; outgoingLight=gHue*(.55+.5*f+.35*gK);
   } else if(uXray>.5){
     diffuseColor.a=(.07+.75*pow(f,2.2))*opacity; outgoingLight=mix(base*(.5+f),gHue,step(.001,gK)*.9); if(gK>0.) diffuseColor.a=max(diffuseColor.a,.45);
   }
@@ -164,7 +168,7 @@ void main(){
   vec4 ca=projectionMatrix*va, cb=projectionMatrix*vb;
   vec2 sa=ca.xy/ca.w*uRes*.5, sb=cb.xy/cb.w*uRes*.5; vec2 dir=sb-sa; float len=length(dir); dir=len>1e-6?dir/len:vec2(1.,0.);
   float w=uWidth*uPx; if(uKind==1) w=(vTopo>.5?uWidth*.75:(vFlat>.5?uWidth*.8:uWidth+uGrow*vK))*uPx; if(uKind==2) w=(uWidth+uGrow*.6*vK)*uPx;
-  float hidden=0.; if(uKind==1&&vTopo>.5&&uTopo<.5) hidden=1.; if(uKind==2&&vK==0.) hidden=1.;
+  float hidden=0.; if(uKind==1&&vTopo>.5&&uTopo<.5) hidden=1.; if(uKind==1&&vFlat>.5&&uFine<.5) hidden=1.; if(uKind==2&&vK==0.) hidden=1.;
   float W=w*.5+1.; vW=w*.5;
   vec4 c=position.x<.5?ca:cb; vec4 mv=position.x<.5?va:vb;
   vec2 o=vec2(-dir.y,dir.x)*position.y*W + dir*(position.x<.5?-1.:1.)*W*.5;

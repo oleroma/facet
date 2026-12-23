@@ -209,6 +209,39 @@ export function cornerNormals(flat: Flat, t: Topo, crease = 32): Int16Array {
   return out
 }
 
+const sliverSize = (t: Topo) => Math.max(t.diag * 1e-4, Math.max(...t.min.map(Math.abs), ...t.max.map(Math.abs)) * 1e-6)
+
+/** Is this face so thin that its normal is mostly rounding noise? */
+function isSliver(t: Topo, f: number, size: number) {
+  const { pos: p, idx, faceArea } = t
+  let long = 0
+  for (let k = 0; k < 3; k++) {
+    const a = idx[f * 3 + k] * 3, b = idx[f * 3 + ((k + 1) % 3)] * 3
+    long = Math.max(long, Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2]))
+  }
+  const height = long > 0 ? (2 * faceArea[f]) / long : 0
+  return height <= size && height <= long * 0.02
+}
+
+/** The normal of each face, for every corner, packed like cornerNormals. Slivers take theirs from the face beside them. */
+export function facetNormals(t: Topo): Int16Array {
+  const out = new Int16Array(t.nT * 12), size = sliverSize(t), P = t.pos
+  for (let f = 0; f < t.nT; f++) {
+    let g = f
+    for (let step = 0; step < 6 && isSliver(t, g, size); step++) {
+      let best = -1, long = -1
+      for (let h = g * 3; h < g * 3 + 3; h++) {
+        const a = t.idx[h] * 3, b = t.idx[EdgeMap.nxt(h)] * 3, l = Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2])
+        if (l > long && t.twin[h] >= 0 && Math.floor(t.twin[h] / 3) !== f) { long = l; best = t.twin[h] }
+      }
+      if (best < 0) break
+      g = Math.floor(best / 3)
+    }
+    for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) out[f * 12 + c * 4 + k] = t.faceN[g * 3 + k] * 32767
+  }
+  return out
+}
+
 /**
  * Which edges are visible ones: real borders and creases sharper than `angle` degrees.
  *
@@ -225,7 +258,7 @@ export class Features {
   constructor(private t: Topo, angle = 28) {
     this.cos = Math.cos((angle * Math.PI) / 180)
     const far = Math.max(...t.min.map(Math.abs), ...t.max.map(Math.abs))
-    this.sliver = Math.max(t.diag * 1e-4, far * 1e-6)
+    this.sliver = sliverSize(t)
     this.gap = Math.max(t.diag * 2e-5, far * 5e-7)
   }
 
@@ -239,16 +272,7 @@ export class Features {
     return !this.carriesOn(h)
   }
 
-  private isSliver(f: number) {
-    const { pos: p, idx, faceArea } = this.t
-    let long = 0
-    for (let k = 0; k < 3; k++) {
-      const a = idx[f * 3 + k] * 3, b = idx[f * 3 + ((k + 1) % 3)] * 3
-      long = Math.max(long, Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2]))
-    }
-    const height = long > 0 ? (2 * faceArea[f]) / long : 0
-    return height <= this.sliver && height <= long * 0.02
-  }
+  private isSliver(f: number) { return isSliver(this.t, f, this.sliver) }
 
   /** Half-edges on the other side of h, whichever way they are wound. */
   private across(h: number): number[] {
