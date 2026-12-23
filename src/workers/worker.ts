@@ -31,9 +31,22 @@ function prep(key: string, flat: Flat, lite: boolean) {
   return [out, tr] as const
 }
 
-const ops: Record<string, (m: any, progress: (x: number) => void) => readonly [any, Transferable[]]> = {
+/** Positions and one normal per face, without welding. */
+function firstLook(flat: Flat) {
+  const p = soup(flat), n = new Int16Array((p.length / 3) * 4)
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0, o = 0; i < p.length; i += 9, o += 12) {
+    const ux = p[i + 3] - p[i], uy = p[i + 4] - p[i + 1], uz = p[i + 5] - p[i + 2], vx = p[i + 6] - p[i], vy = p[i + 7] - p[i + 1], vz = p[i + 8] - p[i + 2]
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx, l = 32767 / (Math.sqrt(x * x + y * y + z * z) || 1)
+    for (let c = 0; c < 12; c += 4) { n[o + c] = x * l; n[o + c + 1] = y * l; n[o + c + 2] = z * l }
+    for (let k = 0; k < 9; k++) { const v = p[i + k], a = k % 3; if (v < min[a]) min[a] = v; if (v > max[a]) max[a] = v }
+  }
+  return { soup: p, normals: n, min, max }
+}
+
+const ops: Record<string, (m: any, progress: (x: any, t?: Transferable[]) => void) => readonly [any, Transferable[]]> = {
   /** Parse a triangle format and prepare it in one go. */
-  load({ key, ext, buf, lite }) {
+  load({ key, ext, buf, lite, early }, progress) {
     let extra: any = null, flat: Flat
     if (ext === 'stl') flat = parseSTL(buf)
     else if (ext === 'off') flat = parseOFF(buf)
@@ -42,6 +55,8 @@ const ops: Record<string, (m: any, progress: (x: number) => void) => readonly [a
       flat = r.flat
       if (r.mtllib || r.color) extra = { pos: flat.pos, index: flat.index, nrm: flat.nrm, uv: r.uv, color: r.color, groups: r.groups, mtllib: r.mtllib }
     }
+    // Big files: send what can be drawn right away, and work out the rest after.
+    if (early && flat.index.length > 900_000) { const f = firstLook(flat); progress(f, [f.soup.buffer, f.normals.buffer]) }
     const [o, tr] = prep(key, flat, lite)
     return [{ ...o, extra }, tr]
   },
@@ -75,7 +90,7 @@ const ops: Record<string, (m: any, progress: (x: number) => void) => readonly [a
 self.onmessage = (e: MessageEvent) => {
   const { id, op, ...m } = e.data
   try {
-    const [out, tr] = ops[op](m, (p) => self.postMessage({ id, p }))
+    const [out, tr] = ops[op](m, (p, t = []) => (self as any).postMessage({ id, p }, t))
     ;(self as any).postMessage({ id, out }, [...new Set(tr)])
   } catch (err) {
     self.postMessage({ id, err: (err as Error).message })

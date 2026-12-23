@@ -4,7 +4,7 @@ import MeshWorker from '../workers/worker?worker'
 export class Pipe {
   private w = new MeshWorker()
   private n = 0
-  private wait = new Map<number, { ok: (v: any) => void; no: (e: Error) => void; p?: (x: number) => void }>()
+  private wait = new Map<number, { ok: (v: any) => void; no: (e: Error) => void; p?: (x: any) => void }>()
   constructor() {
     this.w.onmessage = (e) => {
       const { id, out, err, p } = e.data
@@ -16,7 +16,7 @@ export class Pipe {
     }
     this.w.onerror = (e) => { for (const c of this.wait.values()) c.no(new Error(e.message || 'The geometry worker stopped')); this.wait.clear() }
   }
-  call<T = any>(op: string, m: any, transfer: Transferable[] = [], progress?: (x: number) => void): Promise<T> {
+  call<T = any>(op: string, m: any, transfer: Transferable[] = [], progress?: (x: any) => void): Promise<T> {
     const id = ++this.n
     return new Promise((ok, no) => { this.wait.set(id, { ok, no, p: progress }); this.w.postMessage({ id, op, ...m }, transfer) })
   }

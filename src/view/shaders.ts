@@ -39,7 +39,9 @@ export const VERT_BEGIN = /* glsl */ `
 { int c=gl_VertexID%3; vBary=vec3(c==0,c==1,c==2); }
 #ifdef DIFF
 vDev=dev; vPaired=paired;
-transformed = uOld>.5 ? mix(position,to,uMorph) : to+(position-to)*uMorph*uWarp;
+// Exaggerate only movement off the surface; a vertex that slid along it changed no shape.
+float off=uWarp==1.?1.:1.+(uWarp-1.)*smoothstep(.0,.6,abs(dev)/max(distance(position,to),1e-20));
+transformed = uOld>.5 ? mix(position,to,uMorph) : to+(position-to)*uMorph*off;
 #endif
 vWorldP=(modelMatrix*vec4(transformed,1.)).xyz;
 `
@@ -49,7 +51,7 @@ ${COMMON}
 varying vec3 vBary;
 varying vec3 vWorldP;
 uniform int uShade;          // 0 studio 1 clay 2 metal 3 zebra 4 normals 5 flat
-uniform float uFlat, uWire, uPx, uAlpha, uTint, uBackMark, uGhost, uXray, uSectionOn;
+uniform float uFlat, uWire, uPx, uAlpha, uTint, uBackMark, uGhost, uXray, uSectionOn, uMix;
 uniform vec3 uWireC, uCap, uSideTint;
 uniform float uSideAmt;
 #ifdef DIFF
@@ -71,11 +73,14 @@ vec3 metal(vec3 n, vec3 v){
 
 export const FRAG_CLIP = /* glsl */ `
 #include <clipping_planes_fragment>
+#ifndef DIFF
 if(uAlpha<1. && hash12(gl_FragCoord.xy+uFrame*17.31)>=uAlpha) discard;
+#endif
 `
 
 export const FRAG_COLOR = /* glsl */ `
 #include <color_fragment>
+float tintOn=1.;
 #ifdef DIFF
 {
   float ad=abs(vDev); float fw=max(fwidth(ad),1e-20);
@@ -83,6 +88,9 @@ export const FRAG_COLOR = /* glsl */ `
   bool grow=(uOld>.5)?vDev<0.:vDev>0.;
   // Old surface inside the new shape is buried under added material; only the part outside is "gone".
   if(uGhost>.5 && (on<=0. || grow)) discard;
+  // Where both surfaces coincide, one of them is enough: keep the new one solid and drop the old.
+  if(uMix>.5){ if(on<.5){ if(uOld>.5) discard; } else if(hash12(gl_FragCoord.xy+uFrame*17.31)>=uAlpha) discard; }
+  tintOn=uMix>.5?on:1.;
   gK=level(max(ad,uTol*1.0001))*on;
   gHue=hot(grow?uAdd:uDel,gK);
   if(uHeat==1){ float s=sign(vDev)*(uOld>.5?-1.:1.)*pow(clamp(ad/uRange,0.,1.),.7); diffuseColor.rgb=mix(diffuseColor.rgb,diverge(s),on); }
@@ -93,7 +101,7 @@ export const FRAG_COLOR = /* glsl */ `
   }
 }
 #endif
-diffuseColor.rgb=mix(diffuseColor.rgb,uSideTint,uSideAmt);
+diffuseColor.rgb=mix(diffuseColor.rgb,uSideTint,uSideAmt*tintOn);
 `
 
 export const FRAG_NORMAL = /* glsl */ `
@@ -170,7 +178,7 @@ void main(){
 
 export const LINE_FRAG = /* glsl */ `
 ${COMMON}
-uniform vec3 uColor; uniform float uOpacity, uOld; uniform int uKind;
+uniform vec3 uColor; uniform float uOpacity, uOld, uRoom, uPx; uniform int uKind;
 varying float vK, vAcross, vAlong, vTopo, vFlat, vW;
 #include <clipping_planes_pars_fragment>
 void main(){
@@ -178,9 +186,9 @@ void main(){
   float a=clamp(vW-abs(vAcross)+.5,0.,1.)*uOpacity; vec3 c=uColor;
   if(uKind==1){
     if(vTopo>.5){ c=uTopoC; a*=.7; }
-    else { c=uOld>.5?hot(uDel,vK)*1.1:mix(mix(uAdd,vec3(1.),.55),vec3(1.),vK*.5); if(vFlat>.5) a*=.3; else a*=.6+.4*vK; }
+    else { c=uOld>.5?hot(uDel,vK)*1.1:mix(mix(uAdd,vec3(1.),.55),vec3(1.),vK*.5); if(vFlat>.5) a*=.3*clamp(uRoom/(16.*uPx),0.,1.); else a*=.6+.4*vK; }
   }
-  if(uKind==2){ c=hot(uMod,vK)*1.15; a*=mix(.25,1.,vAlong); }
+  if(uKind==2){ c=hot(uMod,vK)*1.15; a*=mix(.25,1.,vAlong)*clamp(uRoom/(12.*uPx),0.,1.); }
   if(a<.004) discard;
   gl_FragColor=vec4(c,a);
 }`
@@ -188,7 +196,7 @@ void main(){
 export const POINT_VERT = /* glsl */ `
 ${COMMON}
 attribute vec3 to; attribute float val; attribute float kind;
-uniform float uPx, uSize, uMorph, uOld, uBias;
+uniform float uPx, uSize, uMorph, uOld, uBias, uRoom;
 varying float vK, vKind, vR;
 #include <clipping_planes_pars_vertex>
 void main(){
@@ -198,7 +206,7 @@ void main(){
   gl_Position=projectionMatrix*mvPosition;
   bool persp=projectionMatrix[2][3]==-1.;
   gl_Position.z-=uBias*gl_Position.w*(persp?1e-4:1.5e-5);
-  float s=(vK==0.?uSize*.7:uSize*(.9+1.2*vK))*uPx; vR=s*.5; gl_PointSize=s+2.;
+  float s=(vK==0.?uSize*.7:uSize*(.9+1.2*vK))*uPx; s=min(s,uRoom); vR=s*.5; gl_PointSize=s+2.;
   if(vK==0.&&uTopo<.5) gl_Position=vec4(2.,2.,2.,0.);
   #include <clipping_planes_vertex>
 }`

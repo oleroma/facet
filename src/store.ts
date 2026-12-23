@@ -86,7 +86,15 @@ export async function openFile(path: string, reload = false) {
     const f = await host.read(path, true)
     if (my !== ticket) return
     const key = `${path}|${f.mtime}|${f.size}`
-    const m = await loadModel(main, { key, name: base(path), data: f.data, sibling: (r) => host.readSibling(path, r), renderer: viewer.r })
+    let shown = false
+    const early = (e: Model) => {
+      if (my !== ticket || reload) return
+      shown = true
+      clearCompare()
+      viewer.setModel(e)
+      requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))
+    }
+    const m = await loadModel(main, { key, name: base(path), data: f.data, sibling: (r) => host.readSibling(path, r), renderer: viewer.r, early })
     if (my !== ticket) { disposeModel(m); return }
     const keepOld = reload ? oldId.value : null
     batch(() => {
@@ -102,7 +110,7 @@ export async function openFile(path: string, reload = false) {
         set({ section: 'off', sectionAt: 0.5, wire: false, shade: m.textured ? 'original' : settings.value.shade === 'original' ? 'studio' : settings.value.shade })
       }
     })
-    viewer.setModel(m, reload)
+    viewer.setModel(m, reload || shown)
     busy.value = null
     // One frame to draw it, then tell the window it can appear.
     requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))

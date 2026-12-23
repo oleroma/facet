@@ -73,6 +73,9 @@ const lin = (c: string) => new Color(c)
 
 interface SideSet {
   same: Mesh; changed: Mesh; ghost: Mesh; edges: LineSet; points: Points; pointsHid: Points; travel: LineSet; group: Group
+  /** Typical distance between changed vertices, or 0 if there are few. */
+  spacing: number
+  room: IUniform
 }
 interface LineSet { group: Group; front: Mesh; back: Mesh; dispose(): void }
 
@@ -184,7 +187,7 @@ export class Viewer {
 
   private body(diff: boolean, o: { old?: boolean; ghost?: boolean } = {}): MeshStandardMaterial & { u: U } {
     const m = new MeshStandardMaterial({ color: '#b4bac4', roughness: 0.52, metalness: 0.02, side: DoubleSide }) as MeshStandardMaterial & { u: U }
-    const own: U = { uAlpha: { value: 1 }, uGhost: { value: o.ghost ? 1 : 0 }, uXray: { value: 0 }, uSideTint: { value: new Color() }, uSideAmt: { value: 0 }, uMorph: { value: o.old ? 0 : 1 }, uOld: { value: o.old ? 1 : 0 } }
+    const own: U = { uAlpha: { value: 1 }, uGhost: { value: o.ghost ? 1 : 0 }, uMix: { value: 0 }, uXray: { value: 0 }, uSideTint: { value: new Color() }, uSideAmt: { value: 0 }, uMorph: { value: o.old ? 0 : 1 }, uOld: { value: o.old ? 1 : 0 } }
     m.u = own
     if (diff) m.defines = { ...m.defines, DIFF: '' }
     // Shadows from the thin side only would leave gaps on open meshes.
@@ -205,7 +208,7 @@ export class Viewer {
     return m
   }
 
-  private lines(kind: 0 | 1 | 2, d: { seg?: Float32Array; a?: Float32Array; b?: Float32Array; ta?: Float32Array; tb?: Float32Array; val?: Float32Array }, o: { old?: boolean; color?: string; width?: number; grow?: number; opacity?: number; bias?: number }): LineSet {
+  private lines(kind: 0 | 1 | 2, d: { seg?: Float32Array; a?: Float32Array; b?: Float32Array; ta?: Float32Array; tb?: Float32Array; val?: Float32Array }, o: { old?: boolean; color?: string; width?: number; grow?: number; opacity?: number; bias?: number; room?: IUniform }): LineSet {
     const g = new InstancedBufferGeometry()
     g.setAttribute('position', new BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]), 3))
     g.setIndex([0, 1, 2, 0, 2, 3])
@@ -221,7 +224,7 @@ export class Viewer {
     g.instanceCount = n
     const own: U = {
       uColor: { value: lin(o.color ?? '#0b0d10') }, uOpacity: { value: o.opacity ?? 1 }, uWidth: { value: o.width ?? 1.2 }, uGrow: { value: o.grow ?? 0 },
-      uMorph: { value: o.old ? 0 : 1 }, uOld: { value: o.old ? 1 : 0 }, uBias: { value: o.bias ?? 1 }, uKind: { value: kind },
+      uMorph: { value: o.old ? 0 : 1 }, uOld: { value: o.old ? 1 : 0 }, uBias: { value: o.bias ?? 1 }, uRoom: o.room ?? { value: 1e6 }, uKind: { value: kind },
     }
     const make = (back: boolean) => {
       const m = new ShaderMaterial({
@@ -339,14 +342,22 @@ export class Viewer {
     const changed = new Mesh(g2, this.body(true, { old }))
     const ghost = new Mesh(g2, this.body(true, { old, ghost: true }))
     ghost.renderOrder = 2
-    const edges = this.lines(1, { seg: s.edges, ta: s.edgeTo, val: s.edgeVal }, { old, width: 1.5, grow: 2.2, bias: 2 })
+    // On dense meshes, markers shrink with the room they have, so the surface colour stays readable.
+    const room: IUniform = { value: 1e6 }
+    let spacing = 0
+    if (s.pointKind.length > 300) {
+      const len: number[] = [], e = s.edges, step = Math.max(6, Math.floor(e.length / 6 / 2000) * 6)
+      for (let i = 0; i + 5 < e.length; i += step) len.push(Math.hypot(e[i] - e[i + 3], e[i + 1] - e[i + 4], e[i + 2] - e[i + 5]))
+      spacing = len.sort((a, b) => a - b)[len.length >> 2] ?? 0
+    }
+    const edges = this.lines(1, { seg: s.edges, ta: s.edgeTo, val: s.edgeVal }, { old, width: 1.5, grow: 2.2, bias: 2, room })
     const g3 = new BufferGeometry()
     g3.setAttribute('position', new BufferAttribute(s.points, 3)); g3.setAttribute('to', new BufferAttribute(s.pointTo, 3))
     g3.setAttribute('val', new BufferAttribute(s.pointVal, 1)); g3.setAttribute('kind', new BufferAttribute(s.pointKind, 1))
     const pt = (back: boolean) => {
       const m = new ShaderMaterial({
         vertexShader: S.POINT_VERT, fragmentShader: S.POINT_FRAG, transparent: true, depthWrite: false, clipping: true,
-        uniforms: { ...this.u, uSize: { value: 4 }, uMorph: { value: old ? 0 : 1 }, uOld: { value: old ? 1 : 0 }, uBias: { value: 4 }, uOpacity: { value: back ? 0.22 : 1 } },
+        uniforms: { ...this.u, uSize: { value: 4 }, uRoom: room, uMorph: { value: old ? 0 : 1 }, uOld: { value: old ? 1 : 0 }, uBias: { value: 4 }, uOpacity: { value: back ? 0.22 : 1 } },
       })
       if (back) m.depthFunc = 5 as any
       this.mats.push(m)
@@ -359,12 +370,12 @@ export class Viewer {
     const n = s.pointKind.reduce((k, v) => k + (v === 1 ? 1 : 0), 0)
     const from = new Float32Array(n * 3), to = new Float32Array(n * 3), val = new Float32Array(n)
     for (let i = 0, k = 0; i < s.pointKind.length; i++) if (s.pointKind[i] === 1) { from.set(s.points.subarray(i * 3, i * 3 + 3), k * 3); to.set(s.pointTo.subarray(i * 3, i * 3 + 3), k * 3); val[k++] = s.pointVal[i] }
-    const travel = this.lines(2, { a: from, b: to, val }, { width: 1.4, grow: 2, bias: 3 })
+    const travel = this.lines(2, { a: from, b: to, val }, { width: 1.4, grow: 2, bias: 3, room })
     for (const m of [same, changed]) { m.castShadow = m.receiveShadow = true }
     for (const m of [same, changed, ghost]) m.frustumCulled = false
     group.add(same, changed, ghost, edges.group, points, pointsHid, travel.group)
     this.root.add(group)
-    return { same, changed, ghost, edges, points, pointsHid, travel, group }
+    return { same, changed, ghost, edges, points, pointsHid, travel, group, spacing, room }
   }
 
   setDiff(old: Model | null, r: DiffResult | null) {
@@ -473,7 +484,9 @@ export class Viewer {
     const heat = s.mode === 'heat' ? (s.heatSigned ? 1 : 2) : 0
     this.u.uHeat.value = heat
     const mix = which === 'mix'
-    const morph = mix && s.mode === 'morph' ? s.blend : 1
+    // Move vertices only if the mesh kept its structure; otherwise fade, because stray pairs would make spikes.
+    const k = this.result!.counts, flows = k.fMoved > 4 * (k.fAdded + k.fRemoved)
+    const morph = mix && s.mode === 'morph' && flows ? s.blend : 1
     const warp = mix && (s.mode === 'changes' || s.mode === 'heat') ? s.exaggerate : 1
     this.u.uWarp.value = warp
     const useScene = orig && !mix && !!(which === 'old' ? a!.scene : b!.scene)
@@ -488,21 +501,23 @@ export class Viewer {
       const solid = on && !useScene
       const color = l.model.color ?? s.color
       set.group.visible = on
+      set.room.value = set.spacing ? (set.spacing / (2 * this.controls.dist * Math.tan((s.fov * Math.PI) / 360))) * this.h * this.u.uPx.value * 0.8 : 1e6
       set.same.visible = solid && (!mix || !old) && s.fade > 0
       const fade = mix && mode !== 'morph' ? s.fade : 1
       this.bodyStyle(set.same.material as any, { xray, color, alpha: fade })
       let changed = solid, alpha = 1, tint = 0
       if (mix) {
-        if (mode === 'morph') alpha = old ? 1 - s.blend : s.blend
+        if (mode === 'morph') alpha = flows ? (old ? 0 : 1) : old ? 1 - s.blend : s.blend
         else if (mode === 'overlay') { alpha = old ? 1 - s.blend : s.blend; tint = 0.72 }
         else changed = solid && !old
       }
-      if (alpha <= 0.001) changed = false
+      if (old && alpha <= 0.001) changed = false
       set.changed.visible = changed
       const pal = PALETTES[s.palette]
       this.bodyStyle(set.changed.material as any, { xray, color, alpha, tint: tint ? (old ? pal.del : pal.add) : undefined, tintAmt: tint })
       const cu = (set.changed.material as any).u as U
-      cu.uMorph.value = old ? (mode === 'morph' ? s.blend : 0) : morph
+      cu.uMix.value = mix && (mode === 'morph' || mode === 'overlay') ? 1 : 0
+      cu.uMorph.value = old ? (mode === 'morph' && flows ? s.blend : 0) : morph
       const ghost = solid && mix && old && (mode === 'changes') && s.ghost && warp === 1
       set.ghost.visible = ghost
       this.bodyStyle(set.ghost.material as any, { color, xray: false })
@@ -749,6 +764,7 @@ export class Viewer {
       }
       ;(l.edges.front.material as ShaderMaterial).uniforms.uOpacity.value = 0.65
       root.updateMatrixWorld(true)
+      if (set) for (const x of [set.a, set.b]) x.room.value = x.spacing ? 2 : 1e6
       const c = new Controls(document.createElement('div'))
       const { min, max } = m.stats
       const lo = new Vector3(...min), hi = new Vector3(...max)

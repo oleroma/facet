@@ -65,7 +65,7 @@ export function App() {
         {has && <Rail />}
         {has && st.comparing.value && <CompareBar />}
         {has && <Dock />}
-        {has && <Corner />}
+        {has && <div class={s.section !== 'off' ? 'cut-open' : ''}><Corner /></div>}
         {!has && !st.busy.value && !err && <Empty />}
         {err && <div class="empty"><CircleAlert size={28} /><p>{err}</p></div>}
         {st.busy.value && <div class="busy" role="status"><span>{st.busy.value.text}</span><i style={{ '--p': st.busy.value.p }} class={st.busy.value.p ? '' : 'run'} /></div>}
@@ -111,6 +111,8 @@ const cycleShade = (d: number) => { const l = SHADES.filter(([x]) => x !== 'orig
 const blended = (m: Mode) => !['swipe', 'side', 'blink'].includes(m)
 function setMode(m: Mode) {
   const s = settings.value
+  // Half the width needs more distance to show the same.
+  if (m !== s.mode && (m === 'side' || s.mode === 'side')) { const c = st.viewer.controls; c.go({ dist: c.dist * (m === 'side' ? 1.55 : 1 / 1.55) }) }
   set({ mode: m, ...(s.shade === 'original' && blended(m) ? { shade: 'studio' as Shade } : {}), ...(m === 'morph' || m === 'overlay' ? { blend: 0.5 } : {}) })
 }
 function setShade(shade: Shade) { set({ shade, ...(shade === 'original' && st.comparing.value && blended(settings.value.mode) ? { mode: 'swipe' as Mode } : {}) }) }

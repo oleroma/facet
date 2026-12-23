@@ -1,0 +1,29 @@
+appId: dev.facet.viewer
+productName: Facet
+directories: { output: release, buildResources: build }
+files: [dist/**, electron/**, build/icon.png, build/tray.png, package.json]
+electronLanguages: [en-US]
+win:
+  target: [{ target: nsis, arch: x64 }, { target: zip, arch: x64 }]
+  icon: build/icon.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  include: build/installer.nsh
+  artifactName: Facet-Setup-${version}.exe
+fileAssociations:
+  - { ext: stl, name: Facet.stl, description: STL model }
+  - { ext: obj, name: Facet.obj, description: OBJ model }
+  - { ext: glb, name: Facet.glb, description: glTF binary model }
+  - { ext: gltf, name: Facet.gltf, description: glTF model }
+  - { ext: ply, name: Facet.ply, description: PLY model }
+  - { ext: 3mf, name: Facet.3mf, description: 3MF model }
+  - { ext: fbx, name: Facet.fbx, description: FBX model }
+  - { ext: dae, name: Facet.dae, description: Collada model }
+  - { ext: off, name: Facet.off, description: OFF model }
+  - { ext: 3ds, name: Facet.3ds, description: 3DS model }
+  - { ext: amf, name: Facet.amf, description: AMF model }
+  - { ext: wrl, name: Facet.wrl, description: VRML model }
+publish: null

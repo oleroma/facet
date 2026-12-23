@@ -42,13 +42,17 @@ export function Overlay() {
         const q = v.project(edge.copy(at).addScaledVector(right, r.radius))
         if (side) { p.x = W / 2 + p.x / 2; q.x = W / 2 + q.x / 2 }
         const size = Math.max(26, Math.min(420, Math.hypot(q.x - p.x, q.y - p.y) * 2 + 14))
+        // A big place gets its number at the largest change; a small one gets a ring around it.
+        const wide = size > 60 && i !== st.picked.peek()
+        if (wide) { const k = v.project(edge.set(...r.peak).applyMatrix4(v.root.matrixWorld)); p.x = side ? W / 2 + k.x / 2 : k.x; p.y = k.y }
+        const up = wide ? 28 : size
         const out = !p.front || p.x < -20 || p.y < -20 || p.x > W + 20 || p.y > H + 20
         el.style.transform = `translate(${p.x}px,${p.y}px)`
-        el.style.setProperty('--s', size + 'px')
+        el.style.setProperty('--s', up + 'px')
         // Pins on top of each other would hide their numbers, so later ones step aside.
         let dx = 0
-        while (used.some((u) => Math.abs(u.x - (p.x + dx)) < 22 && Math.abs(u.y - (p.y - size / 2)) < 20) && dx < 200) dx += 23
-        used.push({ x: p.x + dx, y: p.y - size / 2 })
+        while (used.some((u) => Math.abs(u.x - (p.x + dx)) < 22 && Math.abs(u.y - (p.y - up / 2)) < 20) && dx < 200) dx += 23
+        used.push({ x: p.x + dx, y: p.y - up / 2 })
         el.style.setProperty('--dx', dx + 'px')
         el.dataset.small = size <= 60 ? '1' : '0'
         el.style.visibility = out ? 'hidden' : 'visible'
@@ -62,10 +66,18 @@ export function Overlay() {
       const p = l.map((x) => v.project(x))
       g.innerHTML = ''
       const add = (n: string, a: Record<string, any>, t?: string) => { const e = document.createElementNS('http://www.w3.org/2000/svg', n); for (const k in a) e.setAttribute(k, a[k]); if (t) e.textContent = t; g.append(e); return e }
+      const tag = (x: number, y: number, t: string) => { add('rect', { x: x - t.length * 4 - 9, y: y - 12, width: t.length * 8 + 18, height: 24, rx: 6, class: 'mbox' }); add('text', { x, y: y + 4.5, class: 'mtext' }, t) }
+      const cfg = st.settings.peek()
+      if (cfg.bounds && !(st.comparing.peek() && cfg.mode === 'side')) {
+        const { min, max } = v.box, mid = v.center
+        const nx = v.controls.dir().x > 0 ? max.x : min.x, nz = v.controls.dir().z > 0 ? max.z : min.z
+        const far = nx === max.x ? min.x : max.x
+        for (const [q, n] of [[new Vector3(mid.x, min.y, nz), max.x - min.x], [new Vector3(nx, min.y, mid.z), max.z - min.z], [new Vector3(far, mid.y, nz), max.y - min.y]] as const) { const c = v.project(q); if (c.front) tag(c.x, c.y, num(n)) }
+      }
       for (let i = 0; i + 1 < p.length; i += 2) {
         add('line', { x1: p[i].x, y1: p[i].y, x2: p[i + 1].x, y2: p[i + 1].y, class: 'mline0' }); add('line', { x1: p[i].x, y1: p[i].y, x2: p[i + 1].x, y2: p[i + 1].y, class: 'mline' })
         const x = (p[i].x + p[i + 1].x) / 2, y = (p[i].y + p[i + 1].y) / 2, t = num(l[i].distanceTo(l[i + 1]))
-        add('rect', { x: x - t.length * 4 - 9, y: y - 12, width: t.length * 8 + 18, height: 24, rx: 6, class: 'mbox' }); add('text', { x, y: y + 4.5, class: 'mtext' }, t)
+        tag(x, y, t)
       }
       for (const q of p) add('circle', { cx: q.x, cy: q.y, r: 4, class: 'mdot' })
     }
@@ -83,7 +95,8 @@ export function Overlay() {
 
   // Cursor: exact distance while comparing, and clicks for the measuring tool.
   useEffect(() => {
-    const el = box.current!, v = st.viewer
+    // The stage under this layer gets the pointer; this layer only holds labels.
+    const el = box.current!, v = st.viewer, stage = v.controls.dom
     let busy = false
     const move = (e: PointerEvent) => {
       if (busy || v.controls.dragging || e.buttons) { hover.value = null; return }
@@ -102,7 +115,7 @@ export function Overlay() {
       })
     }
     const leave = () => { hover.value = null }
-    el.addEventListener('pointermove', move); el.addEventListener('pointerleave', leave)
+    stage.addEventListener('pointermove', move); stage.addEventListener('pointerleave', leave)
     v.controls.onClick = (e) => {
       if (st.tool.peek() !== 'measure') return
       const h = v.hit(e.clientX, e.clientY)
@@ -123,7 +136,7 @@ export function Overlay() {
       points.value = [...points.value, p]
       v.onFrame()
     }
-    return () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerleave', leave) }
+    return () => { stage.removeEventListener('pointermove', move); stage.removeEventListener('pointerleave', leave) }
   }, [])
 
   useEffect(() => { st.viewer.onFrame() }, [st.regs.value, st.picked.value, s.pins, points.value])

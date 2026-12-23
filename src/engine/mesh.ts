@@ -145,7 +145,7 @@ export function topo(flat: Flat): Topo {
     const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2]
     const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2]
     const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx
-    const l = Math.hypot(x, y, z)
+    const l = Math.sqrt(x * x + y * y + z * z)
     faceArea[t] = l / 2
     if (l > 0) { faceN[t * 3] = x / l; faceN[t * 3 + 1] = y / l; faceN[t * 3 + 2] = z / l }
   }
@@ -169,7 +169,7 @@ export function cornerNormals(flat: Flat, t: Topo, crease = 32): Int16Array {
   const n = flat.index.length
   const out = new Int16Array(n * 4)
   const put = (c: number, x: number, y: number, z: number) => {
-    const l = Math.hypot(x, y, z) || 1
+    const l = Math.sqrt(x * x + y * y + z * z) || 1
     out[c * 4] = (x / l) * 32767; out[c * 4 + 1] = (y / l) * 32767; out[c * 4 + 2] = (z / l) * 32767
   }
   if (flat.nrm) {

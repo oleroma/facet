@@ -13,7 +13,7 @@ export type Sibling = (rel: string) => Promise<Uint8Array>
 export const Z_UP = new Set(['stl', '3mf', 'amf', 'off', '3ds'])
 let draco: any, ktx2: any
 
-export interface LoadInput { key: string; name: string; data: Uint8Array; sibling: Sibling; lite?: boolean; renderer?: any }
+export interface LoadInput { key: string; name: string; data: Uint8Array; sibling: Sibling; lite?: boolean; renderer?: any; early?: (m: Model) => void }
 
 export async function loadModel(pipe: Pipe, i: LoadInput): Promise<Model> {
   const t0 = performance.now()
@@ -24,7 +24,10 @@ export async function loadModel(pipe: Pipe, i: LoadInput): Promise<Model> {
   const buf = (i.data.byteOffset === 0 && i.data.byteLength === i.data.buffer.byteLength ? i.data.buffer : i.data.slice().buffer) as ArrayBuffer
   let out: any, scene: Object3D | null = null
   if (ext === 'stl' || ext === 'off' || ext === 'obj') {
-    out = await pipe.call('load', { key: i.key, ext, buf, lite: !!i.lite }, [buf])
+    out = await pipe.call('load', { key: i.key, ext, buf, lite: !!i.lite, early: !!i.early }, [buf], (f) => i.early?.({
+      key: i.key + '~early', name: i.name, ext, bytes, up: Z_UP.has(ext) ? 'z' : 'y', soup: f.soup, normals: f.normals, edges: new Float32Array(0), scene: null, textured: false, materials: [], color: null, topo: null, bvh: null, ms: performance.now() - t0,
+      stats: { vertices: 0, triangles: f.soup.length / 9, min: f.min, max: f.max, size: [0, 1, 2].map((k) => f.max[k] - f.min[k]) as any, area: 0, volume: 0, watertight: false, openEdges: 0, shells: 0 },
+    }))
     if (out.extra && !i.lite) scene = await objScene(out.extra, i.sibling)
   } else {
     scene = await parseScene(ext, buf, i)
@@ -53,7 +56,32 @@ export async function attachBVH(pipe: Pipe, m: Model) {
 
 function hasVertexColors(o: Object3D) { let c = false; o.traverse((x) => { if ((x as Mesh).geometry?.getAttribute('color')) c = true }); return c }
 
+/** Image file names mentioned anywhere in a binary file. */
+function imageNames(buf: ArrayBuffer): string[] {
+  const t = new TextDecoder('latin1').decode(buf), out = new Set<string>()
+  for (const m of t.matchAll(/\.(png|jpe?g|webp|tga|bmp)/gi)) {
+    let a = m.index
+    while (a > 0 && m.index - a < 200 && !/[\x00-\x1f"<>|*?:\\/]/.test(t[a - 1])) a--
+    if (a < m.index) out.add(t.slice(a, m.index + m[0].length))
+    if (out.size >= 200) break
+  }
+  return [...out]
+}
+
 async function parseScene(ext: string, buf: ArrayBuffer, i: LoadInput): Promise<Object3D> {
+  const scene = await parseFile(ext, buf, i)
+  // A texture that never arrived would paint its surface black.
+  scene.traverse((o) => {
+    const m = (o as Mesh).material
+    for (const x of (Array.isArray(m) ? m : m ? [m] : []) as any[]) for (const k in x) {
+      const t = x[k]
+      if (t?.isTexture && !t.isCompressedTexture && !t.isDataTexture && !(t.image && (t.image.width || t.image.data))) { x[k] = null; if (k === 'map' && x.color?.getHex() === 0) x.color.set('#b4bac4'); x.needsUpdate = true }
+    }
+  })
+  return scene
+}
+
+async function parseFile(ext: string, buf: ArrayBuffer, i: LoadInput): Promise<Object3D> {
   const files = new Map<string, string>()
   const manager = new LoadingManager()
   let pending = 0, settle: (() => void) | null = null
@@ -102,8 +130,7 @@ async function parseScene(ext: string, buf: ArrayBuffer, i: LoadInput): Promise<
       }
       case 'fbx': {
         const { FBXLoader } = await import('three/examples/jsm/loaders/FBXLoader.js')
-        const names = new TextDecoder('latin1').decode(buf).match(/[^\x00-\x1f"<>|*?]+\.(png|jpe?g|webp|tga|bmp)/gi) ?? []
-        if (!i.lite) await need(names.slice(0, 200).map((n) => n.split(/[\\/]/).pop()!))
+        if (!i.lite) await need(imageNames(buf))
         return new FBXLoader(manager).parse(buf, '')
       }
       case 'dae': {

@@ -111,7 +111,7 @@ main { container-type: inline-size; }
 .stats dl div { display: flex; gap: 10px; } .stats dt { color: var(--soft); width: 74px; white-space: nowrap; } .stats dd { margin: 0; font-variant-numeric: tabular-nums; }
 .warn { color: var(--mod); }
 .render { align-self: flex-end; width: 10px; height: 10px; display: grid; } .render i { width: 10px; height: 10px; border-radius: 50%; background: conic-gradient(var(--soft) calc(var(--p) * 360deg), var(--line) 0); }
-@container (max-width: 1080px) { .stats, .summary { bottom: 92px; } }
+@container (max-width: 1080px) { .stats, .summary { bottom: 92px; } .cut-open .corner { bottom: 146px; } }
 .summary { width: 262px; padding: 13px 14px; display: grid; gap: 7px; }
 .summary h2 { font-size: 15px; line-height: 1.25; font-weight: 600; margin: 0; }
 .summary p { color: var(--soft); }
