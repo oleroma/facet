@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Installs the built Facet for the user by running its installer silently, which also registers the
+# file types. The portable zip is left alone. Never starts, stops or restarts Facet: the installer
+# force-closes every running Facet, so when one is running the build isn't installed.
+# Usage: install <version>-<commit> <path to Facet-Setup-<version>.exe> [other build files]
+set -euo pipefail
+build_id="$1"
+shift
+[ "${OS:-}" = Windows_NT ] || { echo "note: Not installed: not on Windows."; exit 0; }
+
+setup=
+for file in "$@"; do
+  case "$file" in *Facet-Setup-*.exe) setup="$file" ;; esac
+done
+[ -n "$setup" ] || { echo "note: Not installed: the build has no installer."; exit 0; }
+
+# Any running Facet counts, wherever it runs from, because the installer closes them all by name.
+if powershell.exe -NoProfile -NonInteractive -Command 'if (Get-Process -Name Facet -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }' </dev/null; then
+  echo "note: Not installed: Facet is running, maybe in the tray. Close it, then run agent-install $build_id."
+  exit 0
+fi
+
+# Without MSYS_NO_PATHCONV, Git Bash would turn /S into a Windows path.
+MSYS_NO_PATHCONV=1 "$setup" /S </dev/null
+echo "note: Facet $build_id installed; it runs the next time a model is opened."

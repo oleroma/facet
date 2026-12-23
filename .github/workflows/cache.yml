@@ -1,0 +1,46 @@
+name: Main cache
+
+# Keeps main's npm and Electron downloads cached, so the fallback build (fallback.yml) on a new branch starts
+# from it: GitHub lets a branch read only its own caches and main's. Runs after each push to
+# main, with the same cache setup as fallback.yml, and builds only when package-lock.json changed,
+# because electron-builder downloads its tools while building. It runs no tests or checks, sets no
+# status, publishes nothing, and nothing waits for it.
+# The one exception: agent-build ci waits up to 30 minutes for a running one. Every job has a timeout-minutes.
+on:
+  push:
+    branches: [main]
+    # Pushes that change only files no build uses (PIPELINE_PATTERNS in .agents/py/core.py) leave the caches as they are.
+    paths-ignore: [".agents/**", ".github/workflows/**", "**.md", "docs/**", ".gitignore", ".gitattributes", ".claude/**", ".gitstat/**", "LICENSE*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-cache
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/AppData/Local/npm-cache
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: node-${{ hashFiles('package-lock.json') }}
+          restore-keys: node-
+      - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        env:
+          BUILD_NUMBER: 0 # only fills the caches, so it claims no number
+        run: bash .agents/hooks/build
