@@ -1,0 +1,191 @@
+package dev.facet.viewer
+
+import java.io.File
+import java.io.IOException
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** The same cases as test/git.test.ts, against repositories made by the real git. */
+class GitHistoryTest {
+    private lateinit var top: File
+    private lateinit var dir: File
+    private val git by lazy { GitHistory(LfsStore(File(top, "cache")) { null }) }
+
+    @Before
+    fun setUp() {
+        top = File.createTempFile("facet test ", "").also { it.delete(); it.mkdirs() }
+        dir = File(top, "repo").also { it.mkdirs() }
+        run("init", "-q", "-b", "main")
+    }
+
+    @After
+    fun tearDown() {
+        top.deleteRecursively()
+    }
+
+    private fun run(vararg args: String): String {
+        val all = listOf("git", "-c", "user.name=Ann", "-c", "user.email=a@example.com", "-c", "protocol.file.allow=always") + args
+        val process = ProcessBuilder(all).directory(dir).redirectErrorStream(true).start()
+        val out = process.inputStream.readBytes().toString(Charsets.UTF_8)
+        assertEquals(out, 0, process.waitFor())
+        return out
+    }
+
+    private fun put(path: String, text: String) = File(dir, path).also { it.parentFile.mkdirs() }.writeText(text)
+
+    private fun commit(message: String) {
+        run("add", "-A")
+        run("commit", "-qm", message)
+    }
+
+    private fun history(path: String) = git.history(File(dir, path))!!
+    private fun subjects(path: String) = history(path).revisions.map { it.subject }
+    private fun text(content: Content) = content.open().use { it.readBytes().toString(Charsets.UTF_8) }
+
+    @Test
+    fun `follows a file through a rename, in a folder with spaces and accents`() {
+        val body = { n: Int -> "v 0 0 0\n".repeat(50) + "v $n 0 0\n" }
+        put("parts é/a.obj", body(1)); put("parts é/a.mtl", "old"); commit("one")
+        put("parts é/a.obj", body(2)); put("parts é/a.mtl", "new"); run("commit", "-qam", "two", "-m", "with\n\na longer body")
+        put("other.txt", "x"); commit("unrelated")
+        run("mv", "parts é/a.obj", "parts é/b.obj"); commit("rename")
+        run("tag", "-a", "v1", "-m", "first")
+
+        val h = history("parts é/b.obj")
+        assertEquals("main", h.repo.branch)
+        assertTrue(h.repo.tracked)
+        assertFalse(h.dirty)
+        assertEquals(listOf("rename", "two", "one"), h.revisions.map { it.subject })
+        val (rename, two, one) = h.revisions
+        assertEquals("parts é/a.obj", rename.from)
+        assertEquals("parts é/b.obj", rename.path)
+        assertEquals("Ann", rename.author)
+        assertEquals(setOf("main", "v1"), rename.refs.toSet())
+        assertEquals("with\n\na longer body", two.body)
+        assertEquals(run("log", "-1", "--format=%aI", one.hash).trim(), one.date.replace("Z", "+00:00"))
+        assertTrue(one.size > 400)
+
+        val root = h.repo.root
+        assertTrue(text(git.blob(root, one.blob)).contains("v 1 0 0"))
+        assertEquals("old", text(git.sibling(root, one.hash, one.path, "a.mtl")))
+        assertEquals("x", text(git.sibling(root, rename.hash, rename.path, "..\\other.txt")))
+        assertThrows(IOException::class.java) { git.sibling(root, one.hash, one.path, "../../x") }
+        assertThrows(IOException::class.java) { git.blob("/elsewhere", one.blob) }
+
+        put("parts é/b.obj", "changed")
+        assertTrue(history("parts é/b.obj").dirty)
+        // Written with Windows line ends, the file is still the one git has.
+        put("parts é/b.obj", body(2).replace("\n", "\r\n"))
+        assertFalse(history("parts é/b.obj").dirty)
+    }
+
+    @Test
+    fun `copes with files outside git and files never committed`() {
+        val plain = File(top, "x.stl").also { it.writeText("") }
+        assertNull(git.history(plain))
+        put("early.stl", "")
+        assertEquals(emptyList<String>(), subjects("early.stl"))
+        put("a.txt", "a"); run("add", "a.txt"); run("commit", "-qm", "a")
+        val h = history("early.stl")
+        assertFalse(h.repo.tracked)
+        assertFalse(h.dirty)
+        assertEquals(emptyList<Revision>(), h.revisions)
+    }
+
+    @Test
+    fun `never mixes in the history of a similar model`() {
+        val body = { n: Int, own: Int -> (0 until 200).joinToString("") { "v $it ${if (it < own) n else 0} 0\n" } }
+        put("cup.obj", body(1, 0)); commit("cup")
+        put("cup.obj", body(2, 5)); commit("cup edit")
+        // A copy that stays beside the original, then an edit to it.
+        put("mug.obj", body(2, 10)); commit("mug")
+        put("mug.obj", body(3, 12)); commit("mug edit")
+        assertEquals(listOf("mug edit", "mug"), subjects("mug.obj"))
+        assertEquals(listOf("cup edit", "cup"), subjects("cup.obj"))
+        // One model removed and a loosely similar one added in the same commit.
+        File(dir, "cup.obj").delete(); put("jug.obj", body(9, 110)); commit("jug for cup")
+        assertEquals(listOf("jug for cup"), subjects("jug.obj"))
+        // Moved to another folder with an edit: still the same model.
+        File(dir, "mug.obj").delete(); put("moved/mug.obj", body(4, 90)); commit("move mug")
+        assertEquals(listOf("move mug", "mug edit", "mug"), subjects("moved/mug.obj"))
+    }
+
+    @Test
+    fun `leaves out merges and finds edits from both branches`() {
+        val body = { a: Int, b: Int -> "v $a 0 0\n" + "v 0 0 0\n".repeat(20) + "v $b 0 0\n" }
+        put("a.obj", body(0, 0)); commit("base")
+        run("checkout", "-qb", "side"); put("a.obj", body(1, 0)); commit("side")
+        run("checkout", "-q", "main"); put("a.obj", body(0, 1)); commit("main")
+        run("merge", "-q", "side", "-m", "merge")
+        assertEquals(setOf("base", "side", "main"), subjects("a.obj").toSet())
+    }
+
+    @Test
+    fun `reads packed repositories, submodules and worktrees`() {
+        (1..5).forEach { put("a.obj", "v $it 0 0\n".repeat(300)); commit("$it") }
+        run("gc", "-q")
+        assertEquals(listOf("5", "4", "3", "2", "1"), subjects("a.obj"))
+        run("worktree", "add", "-q", "../tree", "-b", "work")
+        val tree = git.history(File(top, "tree/a.obj"))!!
+        assertEquals("work", tree.repo.branch)
+        assertEquals(5, tree.revisions.size)
+        assertFalse(tree.dirty)
+        run("submodule", "add", "-q", dir.path, "sub")
+        assertEquals(5, history("sub/a.obj").revisions.size)
+    }
+
+    @Test
+    fun `writes nothing into a repository`() {
+        put("a.obj", "v 1 0 0\n"); commit("a")
+        val before = dir.walk().map { it.path to it.lastModified() }.toSet()
+        val h = history("a.obj")
+        text(git.blob(h.repo.root, h.revisions[0].blob))
+        Thread.sleep(300)
+        assertEquals(before, dir.walk().map { it.path to it.lastModified() }.toSet())
+    }
+
+    @Test
+    fun `does not run the filters that a repository names`() {
+        put("a.obj", "v 1 0 0\n"); put(".gitattributes", "*.obj filter=evil\n"); commit("a")
+        run("config", "filter.evil.clean", "touch ${dir.path}/ran; cat")
+        run("config", "filter.evil.smudge", "touch ${dir.path}/ran; cat")
+        File(dir, "a.obj").setLastModified(1_000_000_000_000)
+        val h = history("a.obj")
+        text(git.blob(h.repo.root, h.revisions[0].blob))
+        assertFalse(h.dirty)
+        assertFalse(File(dir, "ran").exists())
+    }
+
+    @Test
+    fun `reads files stored in Git LFS`() {
+        val real = "real content"
+        val oid = sha256(real.byteInputStream())
+        val pointer = { id: String, size: Int -> "version https://git-lfs.github.com/spec/v1\noid sha256:$id\nsize $size\n" }
+        put("big.ply", pointer(oid, real.length)); commit("lfs")
+        put(".git/lfs/objects/${oid.take(2)}/${oid.substring(2, 4)}/$oid", real)
+        put("big.ply", real)
+        val h = history("big.ply")
+        assertFalse(h.dirty)
+        assertEquals(real, text(git.blob(h.repo.root, h.revisions[0].blob)))
+        // One LFS model is not taken for another.
+        put("p1.3mf", pointer("a".repeat(64), 1234567)); commit("p1")
+        File(dir, "p1.3mf").delete(); put("p2.3mf", pointer("b".repeat(64), 1234567)); commit("p2")
+        assertEquals(listOf("p2"), subjects("p2.3mf"))
+        val gone = assertThrows(IOException::class.java) { git.blob(h.repo.root, history("p2.3mf").revisions[0].blob) }
+        assertTrue(gone.message!!, gone.message!!.contains("Git LFS"))
+    }
+
+    @Test
+    fun `knows which repositories are on GitHub`() {
+        listOf("https://github.com/ann/cups.git", "git@github.com:ann/cups.git", "ssh://git@github.com/ann/cups", "https://token@github.com/ann/cups/").forEach {
+            assertEquals(it, "ann/cups", githubName(it))
+        }
+        listOf("https://github.com.evil.com/ann/cups", "https://example.com/github.com/ann/cups", null).forEach { assertNull(githubName(it)) }
+    }
+}

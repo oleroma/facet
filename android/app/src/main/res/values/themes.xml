@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="panel">#1b1e22</color>
+    <color name="icon_back">#1b1e22</color>
+    <style name="Facet" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/panel</item>
+        <item name="android:windowSplashScreenBackground">@color/panel</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+    </style>
+</resources>
