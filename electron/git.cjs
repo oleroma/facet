@@ -136,6 +136,7 @@ async function history(file, { limit = 300 } = {}) {
   const repo = await info(file)
   if (!repo.ok) return { repo, revisions: [], dirty: false }
   const cwd = repo.root
+  const web = webPage(cwd)
   const revisions = []
   try {
     let rev = 'HEAD', rel = repo.rel
@@ -161,7 +162,7 @@ async function history(file, { limit = 300 } = {}) {
     tracked = !/^(\?\?|!!)/.test(st)
     dirty = tracked && st.length > 0
   } catch { /* leave clean */ }
-  return { repo: { ...repo, tracked, web: await webPage(cwd) }, revisions: live, dirty, truncated: revisions.length >= limit }
+  return { repo: { ...repo, tracked, web: await web }, revisions: live, dirty, truncated: revisions.length >= limit }
 }
 
 const LFS = Buffer.from('version https://git-lfs.github.com/spec/')
