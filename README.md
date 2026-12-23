@@ -10,6 +10,7 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 - Pick a version in the history to compare it with the current file, "What this commit changed" to see one commit, or "Compare with" for any other file. Dropping a file with Ctrl held compares it too.
 - Seven ways to compare: Changes, Heatmap, Overlay, Swipe, Side by side, Morph and Blink.
 - On Android, also open or share a model to Facet from another app. A copy handed over by another app has no history; opening the file with Facet's own Open button has.
+- On a Windows precision touchpad: two fingers move the view and pinch to zoom, both at the same time, and turn it while Shift is held.
 - On a touch screen: one finger turns, two fingers move and zoom, a tap while comparing shows the distance there, and Back closes what is open.
 
 ### GitHub
@@ -37,6 +38,7 @@ They are in the View panel (V) and are kept between sessions, except those that 
 - **Light:** environment, brightness, direction, exposure, corner shading, shadows, tone.
 - **Model:** colour, smooth shading, outline edges, wireframe, marking inside-out faces.
 - **Camera and backdrop:** field of view, orthographic, inertia, grid, backdrop, up axis.
+- **Trackpad:** which keys turn the view while held (Shift by default), and speed.
 - **Differences:** colours (Git, colour-blind, neon), which markers to show, and whether new triangles on an unchanged curve count as changes.
 - **App:** make Facet the default viewer, and stay ready in the background so files open at once (Windows only; Android does this itself).
 
@@ -48,7 +50,7 @@ Needs Node.js 22 or newer, and for the Android app JDK 17 and the Android SDK (p
 | --- | --- |
 | `npm install` | Installs the packages |
 | `npm start` | Builds the page and runs the app |
-| `npm test` | Runs the mesh, diff, parser, touch, GitHub and git tests |
+| `npm test` | Runs the mesh, diff, parser, touch, touchpad, GitHub and git tests |
 | `npm run typecheck` | Checks the types |
 | `npm run dist` | Makes the installer in `build/release/` (on Linux this needs `wine`) |
 | `npm run build`, then `./gradlew assembleDebug` in `android/` | Makes the APK in `build/android/app/outputs/apk/debug/` |
@@ -64,6 +66,7 @@ Everything built goes in `build/`, which git ignores. The shared pipeline builds
 | `electron/main.cjs` | Main process: windows, tray, file access, what the page may read |
 | `electron/git.cjs` | Git: history of a file across renames, old versions, LFS, watching the file |
 | `electron/github.cjs` | GitHub on Windows: keeps the token and sends the page's requests |
+| `electron/touchpad.cjs` | Reads the fingers on a precision touchpad from Windows |
 | `electron/preload.cjs`, `src/host.ts` | The bridge between the page and the main process |
 | `src/host-android.ts` | The same bridge on Android |
 | `android/app/src/main/java/dev/facet/viewer/` | The Android app around the page: `MainActivity.kt` (the web view, opening and sharing), `Bridge.kt` (what the page may call), `Storage.kt` (files), `GitHistory.kt` and `Lfs.kt` (history), `GitHub.kt` (the token and requests) |
@@ -71,7 +74,7 @@ Everything built goes in `build/`, which git ignores. The shared pipeline builds
 | `src/store.ts` | App state and actions: opening, comparing, thumbnails, saved settings |
 | `src/engine/` | `parse.ts` (STL, OBJ) and `load.ts` (every format), `mesh.ts` (topology, normals, outline edges), `diff.ts` (the diff itself), `pool.ts` (calls to the worker), `shapes.ts` (shapes for the tests) |
 | `src/workers/worker.ts` | Runs loading and diffing off the main thread |
-| `src/view/` | `viewer.ts` (rendering), `shaders.ts`, `controls.ts` (camera) |
+| `src/view/` | `viewer.ts` (rendering), `shaders.ts`, `controls.ts` (camera), `pad.ts` (touchpad gestures) |
 | `src/ui/` | Interface: `app.tsx` (panels and keys), `github.tsx` (the GitHub window), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
 | `packaging/` | Icons and the installer script, used by `electron-builder.yml` |
 | `scripts/` | The sample repository, and package installation for the hooks |

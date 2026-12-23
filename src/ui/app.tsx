@@ -10,7 +10,7 @@ import { host, type Revision } from '../host'
 import { noiseFloor } from '../engine/diff'
 import { HOME, Viewer, type Mode, type Shade } from '../view/viewer'
 import { Overlay, kindName, points } from './overlay'
-import { ago, bytes, int, num, Seg, Slider, Tip, Toggle } from './bits'
+import { ago, bytes, Checks, int, num, Seg, Slider, Tip, Toggle } from './bits'
 import { GitHubWindow, back as githubBack, openGitHub, pages as githubPages } from './github'
 import { onGitHub, placeOf } from '../github'
 
@@ -52,6 +52,7 @@ export function App() {
       ;(window as any).viewer = v
       setUp(true)
     } catch { setErr(host.phone ? 'This phone could not start WebGL 2, which Facet needs to draw. Updating Android System WebView may fix it.' : 'This computer could not start WebGL 2, which Facet needs to draw. Updating the graphics driver usually fixes it.'); host.shown(); return }
+    host.onTouchpad?.((fingers, keys) => st.viewer.controls.touchpad(fingers, keys))
     host.onFile((f) => st.openFile(f))
     host.onChanged((f) => { if (f === st.file.value) st.openFile(f, true) })
     host.phone?.onBack(() => closeTop()?.())
@@ -102,7 +103,11 @@ export function App() {
 }
 
 const hold = (v: boolean) => { if (st.holdOld.value !== v && (st.comparing.value || !v)) { st.holdOld.value = v; if (st.viewer) { st.viewer.holdOld = v; st.viewer.invalidate(true) } } }
-function keyUp(e: KeyboardEvent) { if (e.code === 'Space') hold(false) }
+function keyUp(e: KeyboardEvent) {
+  if (e.code === 'Space') hold(false)
+  // Letting go of Alt after turning the view with it would move the focus to the window's menu.
+  if (e.key === 'Alt' && settings.value.turnKeys.includes('alt')) e.preventDefault()
+}
 function keys(e: KeyboardEvent) {
   const t = e.target as HTMLElement
   if (e.ctrlKey && e.key.toLowerCase() === 'o') { e.preventDefault(); pickFile(); return }
@@ -483,6 +488,11 @@ function ViewPanel() {
           <Seg label="Backdrop" value={s.bg} items={[['auto', 'Theme'], ['black', 'Black'], ['white', 'White'], ['blueprint', 'Blue']]} on={(v) => set({ bg: v })} />
           <Seg label="Up axis" value={st.model.value!.up} items={[['y', 'Y'], ['z', 'Z']]} on={(v) => { const m = st.model.value!; m.up = v; st.model.value = { ...m }; st.viewer.b!.model.up = v; const o = st.oldModel.value, d = st.diff.value; st.viewer.setModel(st.model.value, false); if (o && d) { o.up = v; st.viewer.setDiff(o, d) } }} />
         </section>
+        {!host.phone && <section><h3>Trackpad</h3>
+          <p class="about">Two fingers move the view and pinch to zoom. Hold a key to turn it instead.</p>
+          <Checks label="Turn while holding" value={s.turnKeys} items={[['shift', 'Shift'], ['ctrl', 'Ctrl'], ['alt', 'Alt']]} on={(v) => set({ turnKeys: v })} />
+          <Slider label="Speed" value={s.padSpeed} min={0.25} max={4} log reset={1} show={(v) => `${v.toFixed(2)}×`} on={(v) => set({ padSpeed: v })} />
+        </section>}
         <section><h3>Differences</h3>
           <Seg label="Colours" value={s.palette} items={[['git', 'Git'], ['safe', 'Colour-blind'], ['neon', 'Neon']]} on={(v) => set({ palette: v })} />
           {T('tinyPins', 'Point out tiny changes', 'A numbered ring around changes too small to notice')}{T('pins', 'Number every change')}{T('diffEdges', 'Changed edges')}{T('diffPoints', 'Changed points')}{T('travel', 'Lines from old to new points')}{T('ghost', 'Removed material')}{T('xrayChanges', 'Show changes through the model')}

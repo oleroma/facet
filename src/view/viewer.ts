@@ -6,7 +6,7 @@ import {
   type Camera, type IUniform, type Material,
 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
-import { Controls } from './controls'
+import { Controls, type TurnKey } from './controls'
 import * as S from './shaders'
 import { noiseFloor, type DiffResult, type Region, type Side } from '../engine/diff'
 import type { Model } from '../engine/model'
@@ -26,6 +26,8 @@ export interface ViewSettings {
   shadow: boolean
   ortho: boolean
   inertia: boolean
+  turnKeys: TurnKey[]
+  padSpeed: number
   fov: number
   msaa: number
   samples: number
@@ -440,7 +442,7 @@ export class Viewer {
     u.uTint.value = 1
     u.uWireC.value.set(s.shade === 'xray' || (s.shade === 'flat' && !s.dark) ? '#59616e' : '#0b0d10')
     const c = this.controls
-    c.fov = s.fov; c.isOrtho = s.ortho; c.inertia = s.inertia
+    c.fov = s.fov; c.isOrtho = s.ortho; c.inertia = s.inertia; c.turnKeys = s.turnKeys; c.padSpeed = s.padSpeed
     this.grid.visible = s.grid
     ;(this.grid.material as ShaderMaterial).uniforms.uGridOp.value = (s.dark ? 1 : 0.9) * (this.sides ? 0.4 : 1)
     ;(this.grid.material as ShaderMaterial).uniforms.uC.value.set(s.dark ? '#8a93a3' : '#5b6472')

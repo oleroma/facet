@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('facet', {
   githubSignOut: call('githubSignOut'),
   githubLfs: call('githubLfs'),
   pathOf: (f) => webUtils.getPathForFile(f),
+  onTouchpad: on('touchpad'),
   onFile: on('file'),
   onChanged: on('changed'),
 })

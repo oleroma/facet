@@ -20,7 +20,7 @@ export const CLEAN = { msaa: 4, samples: 1, scale: 1, ao: 0, shadow: false, diff
 export const DETAILED = { msaa: 4, samples: 24, scale: 1, ao: 0.7, shadow: true, diffPoints: true, travel: true, pins: true, xrayChanges: true }
 
 export const DEFAULTS: ViewSettings = {
-  shade: 'studio', mode: 'changes', edges: true, edgeWidth: 1.1, wire: false, points: false, smooth: false, grid: true, ortho: false, inertia: false, fov: 32,
+  shade: 'studio', mode: 'changes', edges: true, edgeWidth: 1.1, wire: false, points: false, smooth: false, grid: true, ortho: false, inertia: false, turnKeys: ['shift'], padSpeed: 1, fov: 32,
   ...CLEAN, aoRadius: 0.12, env: 'studio', envRot: 0, exposure: 1, light: 1, tone: 'neutral', bg: 'auto', color: '#b4bac4', backfaces: false,
   section: 'off', sectionAt: 0.5, sectionFlip: false, bounds: false,
   tol: 0, range: 1, blend: 0.5, exaggerate: 1, fade: 1, ghost: true, diffEdges: true, tinyPins: true, meshNoise: false, topo: false, heatSigned: true,

@@ -38,6 +38,15 @@ export function Seg<T extends string | number>(p: { label?: string; value: T; it
     </div>
   )
 }
+/** Like Seg, but any number of the choices can be on. */
+export function Checks<T extends string>(p: { label: string; value: T[]; items: readonly (readonly [T, string])[]; on: (v: T[]) => void }) {
+  const flip = (v: T) => p.on(p.value.includes(v) ? p.value.filter((x) => x !== v) : [...p.value, v])
+  return (
+    <div class="field"><span>{p.label}</span>
+      <div class="seg" role="group" aria-label={p.label}>{p.items.map(([v, t]) => <button role="checkbox" aria-checked={p.value.includes(v)} onClick={() => flip(v)}>{t}</button>)}</div>
+    </div>
+  )
+}
 export function Tip(p: { t: string; k?: string; on?: boolean; click: () => void; children: ComponentChildren; off?: boolean; side?: string }) {
   return <button class={`tool ${p.on ? 'on' : ''}`} aria-label={p.t} aria-pressed={p.on} disabled={p.off} onClick={p.click}>{p.children}<span class={`tip ${p.side ?? 'right'}`}>{p.t}{p.k && <kbd>{p.k}</kbd>}</span></button>
 }

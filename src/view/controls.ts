@@ -1,7 +1,22 @@
 import { OrthographicCamera, PerspectiveCamera, Quaternion, Vector3 } from 'three'
+import { PadGesture, type PadFinger } from './pad'
 
 /** A press that travels less than this, in pixels, is a click. Fingers are less steady than a mouse. */
 const CLICK_TRAVEL = 4, TAP_TRAVEL = 10
+/** How far the view turns when the mouse crosses its height, in radians. */
+const TURN_PER_HEIGHT = 5.2
+/** Averages a turning speed over this many seconds, because single events are too uneven to give one. */
+const SPEED_WINDOW = 0.04
+/** A millimetre on the touchpad moves the view this many pixels. */
+const PAD_PX_PER_MM = 8
+/** A touchpad is small, so spreading the fingers zooms by more than they spread. */
+const PAD_ZOOM = 1.5
+/** The touchpad reports at its own pace, not the screen's. Spreading its moves over this many seconds hides that. */
+const PAD_SMOOTH = 0.02
+/** Windows turns the same fingers into wheel events, also for a while after they left; a pause this long, in ms, ends them. */
+const PAD_WHEEL_GAP = 150
+
+export type TurnKey = 'shift' | 'ctrl' | 'alt'
 
 /** Turntable camera: orbit, pan, and zoom towards the cursor or between two fingers. Y is up in the world. */
 export class Controls {
@@ -25,6 +40,9 @@ export class Controls {
   enabled = true
   /** Keep turning for a moment after the button is released. */
   inertia = false
+  /** Holding one of these makes two fingers on the touchpad turn the view instead of moving it. */
+  turnKeys: TurnKey[] = ['shift']
+  padSpeed = 1
   /** When the person last moved the view, so that background work can wait. */
   touched = -Infinity
   private goal: { target: Vector3; dist: number; az: number; el: number } | null = null
@@ -51,7 +69,73 @@ export class Controls {
     this.onChange(true)
   }
 
+  private pad = new PadGesture()
+  /** Moves of the touchpad that the view has not made yet; `zoom` is a logarithm. */
+  private owed = { x: 0, y: 0, zoom: 0, az: 0, el: 0 }
+  private padVel = { az: 0, el: 0, t: 0 }
+  private padSeen = -Infinity
+  /** Where the mouse is over the view, or null when it is elsewhere. */
+  private mouse: { x: number; y: number } | null = null
+
+  /** Follows the fingers on a touchpad. `keys` are the modifier keys held at that moment. */
+  touchpad(fingers: PadFinger[], keys: string[]) {
+    const held = this.pad.active
+    // Pressing the touchpad makes it a mouse button, which moves the view by itself.
+    const ours = this.enabled && !this.down && (held || this.mouse)
+    const step = this.pad.read(ours ? fingers : [])
+    const now = performance.now()
+    if (!step) { if (held) this.padLifted(now); return }
+    this.padSeen = now
+    if (!step.dx && !step.dy && step.zoom === 1) { if (!held) this.padVel = { az: 0, el: 0, t: now }; return }
+    this.goal = null; this.vel.az = this.vel.el = 0; this.touched = now
+    const { owed, padVel } = this
+    const px = PAD_PX_PER_MM * this.padSpeed
+    const dt = Math.max(1, now - padVel.t) / 1000
+    let az = 0, el = 0
+    if (this.turnKeys.some((k) => keys.includes(k))) {
+      const k = (px * TURN_PER_HEIGHT) / this.dom.clientHeight
+      az = -step.dx * k; el = step.dy * k
+      owed.az += az; owed.el += el
+    } else { owed.x += step.dx * px; owed.y += step.dy * px }
+    owed.zoom -= Math.log(step.zoom) * PAD_ZOOM * this.padSpeed
+    const w = 1 - Math.exp(-dt / SPEED_WINDOW)
+    padVel.az += (az / dt - padVel.az) * w; padVel.el += (el / dt - padVel.el) * w; padVel.t = now
+    this.onChange(true)
+  }
+
+  private padLifted(now: number) {
+    if (this.inertia && !this.down && now - this.padVel.t < 60) { this.vel.az = this.padVel.az; this.vel.el = this.padVel.el }
+    this.onChange(true)
+  }
+
+  /** Makes part of the moves the touchpad asked for. Returns true while some are left. */
+  private payOwed(dt: number) {
+    const o = this.owed
+    const px = Math.abs(o.x) + Math.abs(o.y) + (Math.abs(o.zoom) + Math.abs(o.az) + Math.abs(o.el)) * this.dom.clientHeight
+    if (!px) return false
+    // The last bit, too small to see, is made at once.
+    const k = px < 0.1 ? 1 : 1 - Math.exp(-dt / PAD_SMOOTH)
+    this.pan(o.x * k, o.y * k)
+    this.az += o.az * k; this.el = clampEl(this.el + o.el * k)
+    if (o.zoom) {
+      const r = this.dom.getBoundingClientRect(), at = this.mouse ?? { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+      this.zoomAt(at.x, at.y, Math.exp(o.zoom * k))
+    }
+    for (const n of ['x', 'y', 'zoom', 'az', 'el'] as const) o[n] *= 1 - k
+    return true
+  }
+
+  /** Is this wheel event what Windows made of fingers that the view already follows? */
+  private wheelOfPad() {
+    const now = performance.now()
+    if (!this.pad.active && now - this.padSeen > PAD_WHEEL_GAP) return false
+    this.padSeen = now
+    return true
+  }
+
   constructor(public dom: HTMLElement) {
+    for (const type of ['pointerenter', 'pointermove'] as const) dom.addEventListener(type, (e) => { if (e.pointerType !== 'touch') this.mouse = { x: e.clientX, y: e.clientY } })
+    dom.addEventListener('pointerleave', () => { this.mouse = null })
     dom.addEventListener('pointerdown', (e) => {
       if (!this.enabled) return
       if (e.target !== dom) return
@@ -77,9 +161,8 @@ export class Controls {
       const now = performance.now(), dt = Math.max(1, now - d.t) / 1000
       this.touched = now
       if (d.b === 0 && !e.shiftKey && !e.ctrlKey) {
-        const k = 5.2 / dom.clientHeight
-        // Average over about 40 ms, because single events are too uneven to give a speed.
-        const w = 1 - Math.exp(-dt / 0.04)
+        const k = TURN_PER_HEIGHT / dom.clientHeight
+        const w = 1 - Math.exp(-dt / SPEED_WINDOW)
         this.vel.az += ((-dx * k) / dt - this.vel.az) * w; this.vel.el += ((dy * k) / dt - this.vel.el) * w
         this.az -= dx * k
         this.el = clampEl(this.el + dy * k)
@@ -116,6 +199,7 @@ export class Controls {
     dom.addEventListener('wheel', (e) => {
       if (!this.enabled) return
       e.preventDefault()
+      if (this.wheelOfPad()) return
       this.goal = null; this.vel.az = this.vel.el = 0; this.touched = performance.now()
       const unit = e.deltaMode === 1 ? 33 : 1
       const k = Math.exp(Math.max(-240, Math.min(240, e.deltaY * unit)) * (e.ctrlKey ? 0.008 : 0.0014))
@@ -129,9 +213,9 @@ export class Controls {
   }
 
   get camera() { return this.isOrtho ? this.ortho : this.persp }
-  get dragging() { return !!this.down?.moved || !!this.pinch }
+  get dragging() { return !!this.down?.moved || !!this.pinch || this.pad.active }
   /** Is a button held, or did the view move a moment ago? */
-  get busy() { return !!this.down || !!this.pinch || !!this.goal || performance.now() - this.touched < 400 }
+  get busy() { return !!this.down || !!this.pinch || this.pad.active || !!this.goal || performance.now() - this.touched < 400 }
 
   /** Both halves of a split view are the same height, so any point tells. */
   private viewHeight() { const r = this.dom.getBoundingClientRect(); return this.view(r.left, r.top).height }
@@ -173,6 +257,7 @@ export class Controls {
     while (goal.az - this.az > Math.PI) goal.az -= 2 * Math.PI
     while (goal.az - this.az < -Math.PI) goal.az += 2 * Math.PI
     this.vel.az = this.vel.el = 0
+    this.owed = { x: 0, y: 0, zoom: 0, az: 0, el: 0 }
     if (instant) { this.target.copy(goal.target); this.dist = goal.dist; this.az = goal.az; this.el = goal.el; this.goal = null } else this.goal = goal
     this.onChange(true)
   }
@@ -190,13 +275,14 @@ export class Controls {
       }
       return true
     }
+    const paid = this.payOwed(dt)
     if (!this.down && Math.hypot(this.vel.az, this.vel.el) > 0.02) {
       this.az += this.vel.az * dt; this.el = clampEl(this.el + this.vel.el * dt)
       const f = Math.exp(-dt * 7)
       this.vel.az *= f; this.vel.el *= f
       return true
     }
-    return false
+    return paid
   }
 
   update(aspect: number) {

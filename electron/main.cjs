@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const { pathToFileURL } = require('node:url')
 const git = require('./git.cjs')
+const touchpad = require('./touchpad.cjs')
 const connectGitHub = require('./github.cjs')
 
 const EXT = ['stl', 'obj', 'glb', 'gltf', 'ply', '3mf', 'fbx', 'dae', 'off', '3ds', 'amf', 'wrl']
@@ -60,6 +61,7 @@ function start() {
     state.set(id, st)
     win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:/.test(url)) shell.openExternal(url); return { action: 'deny' } })
     win.webContents.on('will-navigate', (e) => e.preventDefault())
+    touchpad.watch(win, (fingers, keys) => { if (!win.isDestroyed()) win.webContents.send('touchpad', fingers, keys) })
     win.on('close', () => {
       if (win.isVisible()) { settings.bounds = win.getNormalBounds(); settings.maximized = win.isMaximized(); persist() }
     })

@@ -1,4 +1,5 @@
 import { androidHost } from './host-android'
+import type { PadFinger } from './view/pad'
 
 export interface Revision {
   hash: string; author: string; date: string; subject: string; body: string; refs: string[]
@@ -42,6 +43,8 @@ export interface Host {
   githubLfs(name: string, oid: string, size: number): Promise<Uint8Array>
   /** Only on Android. */
   phone?: Phone
+  /** The fingers on the touchpad while there are two or more, and the modifier keys held. Only on Windows. */
+  onTouchpad?(cb: (fingers: PadFinger[], keys: string[]) => void): () => void
   onFile(cb: (file: string) => void): () => void
   onChanged(cb: (file: string) => void): () => void
 }
