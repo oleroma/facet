@@ -1,0 +1,33 @@
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
+const call = (ch) => (...a) => ipcRenderer.invoke(ch, ...a)
+const on = (ch) => (cb) => {
+  const f = (_e, ...a) => cb(...a)
+  ipcRenderer.on(ch, f)
+  return () => ipcRenderer.off(ch, f)
+}
+contextBridge.exposeInMainWorld('facet', {
+  platform: process.platform,
+  ready: call('ready'),
+  open: call('open'),
+  read: call('read'),
+  readSibling: call('readSibling'),
+  history: call('history'),
+  blob: call('blob'),
+  blobSibling: call('blobSibling'),
+  folder: call('folder'),
+  cacheGet: call('cacheGet'),
+  cachePut: call('cachePut'),
+  saveImage: call('saveImage'),
+  copyImage: call('copyImage'),
+  reveal: call('reveal'),
+  makeDefault: call('makeDefault'),
+  settings: call('settings'),
+  setSettings: call('setSettings'),
+  newWindow: call('newWindow'),
+  titleBar: call('titleBar'),
+  fullscreen: call('fullscreen'),
+  shown: call('shown'),
+  pathOf: (f) => webUtils.getPathForFile(f),
+  onFile: on('file'),
+  onChanged: on('changed'),
+})
