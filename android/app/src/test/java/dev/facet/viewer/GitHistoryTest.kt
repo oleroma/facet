@@ -2,6 +2,7 @@ package dev.facet.viewer
 
 import java.io.File
 import java.io.IOException
+import java.time.OffsetDateTime
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,7 +38,7 @@ class GitHistoryTest {
         return out
     }
 
-    private fun put(path: String, text: String) = File(dir, path).also { it.parentFile.mkdirs() }.writeText(text)
+    private fun put(path: String, text: String) = File(dir, path).also { it.parentFile!!.mkdirs() }.writeText(text)
 
     private fun commit(message: String) {
         run("add", "-A")
@@ -68,7 +69,8 @@ class GitHistoryTest {
         assertEquals("Ann", rename.author)
         assertEquals(setOf("main", "v1"), rename.refs.toSet())
         assertEquals("with\n\na longer body", two.body)
-        assertEquals(run("log", "-1", "--format=%aI", one.hash).trim(), one.date.replace("Z", "+00:00"))
+        // Git versions differ in how they write UTC, so compare the moments.
+        assertEquals(OffsetDateTime.parse(run("log", "-1", "--format=%aI", one.hash).trim()).toInstant(), OffsetDateTime.parse(one.date).toInstant())
         assertTrue(one.size > 400)
 
         val root = h.repo.root
