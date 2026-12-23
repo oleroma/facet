@@ -6,7 +6,7 @@ const { pathToFileURL } = require('node:url')
 const git = require('./git.cjs')
 
 const EXT = ['stl', 'obj', 'glb', 'gltf', 'ply', '3mf', 'fbx', 'dae', 'off', '3ds', 'amf', 'wrl']
-const DIST = path.join(__dirname, '..', 'dist')
+const DIST = path.join(__dirname, '..', 'build', 'dist')
 const isModel = (p) => EXT.includes(path.extname(p).slice(1).toLowerCase())
 
 if (process.env.FACET_USER_DATA) app.setPath('userData', process.env.FACET_USER_DATA)
@@ -51,7 +51,7 @@ function start() {
       backgroundColor: '#15171a',
       titleBarStyle: 'hidden',
       titleBarOverlay: process.platform === 'darwin' ? undefined : { color: '#00000000', symbolColor: '#c9ced6', height: 44 },
-      ...(process.platform === 'linux' ? { icon: path.join(__dirname, '..', 'build', 'icon.png') } : {}),
+      ...(process.platform === 'linux' ? { icon: path.join(__dirname, '..', 'packaging', 'icon.png') } : {}),
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
     })
     const st = { file: null, unwatch: null, allowed: new Set(), ready: false, wantShow: !hidden }
@@ -194,7 +194,7 @@ function start() {
 
   function updateTray() {
     if (settings.keepWarm && !tray && process.platform === 'win32') {
-      tray = new Tray(path.join(__dirname, '..', 'build', 'tray.png'))
+      tray = new Tray(path.join(__dirname, '..', 'packaging', 'tray.png'))
       tray.setToolTip('Facet')
       tray.on('click', () => openFile(null))
       tray.setContextMenu(Menu.buildFromTemplate([

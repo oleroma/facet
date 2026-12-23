@@ -1,4 +1,4 @@
+# Everything made by building or testing
+/build/
 node_modules/
-dist/
-release/
 *.log
