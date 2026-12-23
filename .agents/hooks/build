@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds Facet and prints "build-file: <path> <version>" for the installer and the portable zip, as
-# the pipeline expects. Builds only on Windows: the installer needs Windows tools.
+# Builds Facet and prints "build-file: <path> <version>" for the installer, as the pipeline
+# expects. Builds only on Windows: the installer needs Windows tools.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 # The version is 0.1.<build number>. agent-build pc and fallback.yml set BUILD_NUMBER.
@@ -12,7 +12,6 @@ bash scripts/ensure-deps.sh
 rm -f build/release/Facet-*
 npm run dist -- -c.extraMetadata.version="$version"
 
-for file in "build/release/Facet-Setup-$version.exe" "build/release/Facet-portable-$version.zip"; do
-  [ -f "$file" ] || { echo "The build made no $file." >&2; exit 1; }
-  echo "build-file: $file $version"
-done
+setup="build/release/Facet-Setup-$version.exe"
+[ -f "$setup" ] || { echo "The build made no $setup." >&2; exit 1; }
+echo "build-file: $setup $version"

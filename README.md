@@ -42,7 +42,7 @@ Needs Node.js 22 or newer.
 | `npm start` | Builds the page and runs the app |
 | `npm test` | Runs the mesh, diff, parser and git tests |
 | `npm run typecheck` | Checks the types |
-| `npm run dist` | Makes the installer and the portable zip in `build/release/` (on Linux this needs `wine`) |
+| `npm run dist` | Makes the installer in `build/release/` (on Linux this needs `wine`) |
 | `node scripts/sample-repo.mjs build/sample` | Writes a sample repository to try the app on |
 
 Everything built goes in `build/`, which git ignores. The shared pipeline builds the same way with the hooks in `.agents/hooks/`, and numbers its versions `0.1.<build number>`. The installer isn't code signed, so Windows may warn about it.

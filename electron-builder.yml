@@ -4,10 +4,8 @@ directories: { output: build/release, buildResources: packaging }
 files: [build/dist/**, electron/**, packaging/icon.png, packaging/tray.png, package.json]
 electronLanguages: [en-US]
 win:
-  target: [{ target: nsis, arch: x64 }, { target: zip, arch: x64 }]
+  target: [{ target: nsis, arch: x64 }]
   icon: packaging/icon.ico
-  # The zip; the installer has its own name below.
-  artifactName: Facet-portable-${version}.${ext}
 nsis:
   oneClick: true
   perMachine: false

@@ -12,7 +12,7 @@ Facet is a Windows 3D model viewer that shows a file's git history beside it and
 ## Traps
 
 - The installer force-closes every running Facet (`packaging/installer.nsh`). The `install` hook therefore installs only when none is running. With "Stay ready in the background" on, Facet runs in the tray without a window.
-- The installer also registers the file types and the entry in Windows' default apps. Unpacking the zip does not.
+- The installer also registers the file types and the entry in Windows' default apps. Running an unpacked copy does not.
 - The version comes from `BUILD_NUMBER` during a pipeline build; the one in `package.json` is only for builds made by hand.
 - The list of file formats is repeated in `electron/main.cjs`, `src/store.ts`, `src/ui/app.tsx`, `electron-builder.yml` and `packaging/installer.nsh`. Change all of them together.
 - Never use `git log --follow` for the history: it accepts similar files as ancestors, so other models get mixed in.
@@ -26,7 +26,7 @@ Facet is a Windows 3D model viewer that shows a file's git history beside it and
 - Defaults are the fastest and least distracting look, with no visual noise when comparing. Anything more (shadows, corner shading, markers) is switched on separately.
 - Smooth shading and view inertia are off by default.
 - Olex's models are often exported again, so new triangles on an unchanged curve don't count as changes unless that is switched on.
-- Each build makes both an installer and a portable zip.
+- Each build makes only the installer, no portable zip (Olex, 2026-12-23).
 
 ## Docs
 
