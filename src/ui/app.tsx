@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import {
-  Blend, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns2, Copy, Crosshair, Eye, FolderOpen, GitBranch, GitCommitHorizontal, Grid3x3, History as HistoryIcon, Image as ImageIcon, Layers, Maximize, Moon,
+  Blend, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns2, Copy, Crosshair, Eye, FolderOpen, GitBranch, GitCommitHorizontal, Grid3x3, House, History as HistoryIcon, Image as ImageIcon, Layers, Maximize, Moon,
   Move3d, PanelRight, RotateCcw, Ruler, Scissors, SlidersHorizontal, SplitSquareHorizontal, Sun, Thermometer, Triangle, X, Zap, CircleAlert, Spline,
 } from 'lucide-preact'
 import * as st from '../store'
 import { set, settings } from '../store'
 import { host, type Revision } from '../host'
-import { Viewer, type Mode, type Shade } from '../view/viewer'
+import { HOME, Viewer, type Mode, type Shade } from '../view/viewer'
 import { Overlay, kindName, points } from './overlay'
 import { ago, bytes, int, num, Seg, Slider, Tip, Toggle } from './bits'
 
@@ -92,14 +92,13 @@ function keys(e: KeyboardEvent) {
   const cmp = st.comparing.value
   if (e.code === 'Space') { if (cmp) { e.preventDefault(); if (!e.repeat) hold(true) } return }
   if (cmp && /^[1-7]$/.test(k)) { setMode(MODES[+k - 1][0]); return }
-  const look = (az: number, el: number) => st.viewer.controls.go({ az, el })
   const act: Record<string, () => void> = {
     f: () => st.viewer.frame(), e: () => set({ edges: !s.edges }), w: () => set({ wire: !s.wire }), g: () => set({ grid: !s.grid }), o: () => set({ ortho: !s.ortho }), b: () => set({ bounds: !s.bounds }),
     x: () => set({ section: s.section === 'off' ? 'x' : 'off' }), m: measure, h: () => toggle('history'), v: () => toggle('view'), s: () => cycleShade(e.shiftKey ? -1 : 1),
     n: () => st.goRegion(st.picked.value + 1), p: () => st.goRegion(st.picked.value < 0 ? -1 : st.picked.value - 1),
     arrowdown: () => stepRev(1), arrowup: () => stepRev(-1), arrowright: () => st.step(1), arrowleft: () => st.step(-1),
     escape: () => { if (st.tool.value !== 'none') { measure() } else if (cmp) st.stopCompare() },
-    home: () => look(0.72, 0.42),
+    home: () => st.viewer.frame(false, HOME),
   }
   if (act[k]) { e.preventDefault(); act[k]() }
 }
@@ -162,6 +161,7 @@ function Rail() {
   const s = settings.value
   return (
     <div class="rail">
+      <Tip t="Home view" k="Home" click={() => st.viewer.frame(false, HOME)}><House size={18} /></Tip>
       <Tip t="Fit to view" k="F" click={() => st.viewer.frame()}><Maximize size={18} /></Tip>
       <Tip t={s.ortho ? 'Perspective' : 'Orthographic'} k="O" on={s.ortho} click={() => set({ ortho: !s.ortho })}><Box size={18} /></Tip>
       <hr />
@@ -413,7 +413,7 @@ function ViewPanel() {
         </section>
         <section><h3>Model</h3>
           <div class="field"><span>Colour</span><div class="swatches">{['#b4bac4', '#e8e4dc', '#d8a679', '#7fa6c9', '#8fb58d', '#5b6069'].map((c) => <button aria-label={`Colour ${c}`} aria-pressed={s.color === c} style={{ background: c }} onClick={() => set({ color: c })} />)}<input type="color" aria-label="Another colour" value={s.color} onInput={(e) => set({ color: e.currentTarget.value })} /></div></div>
-          {T('flatNormals', 'Show facets', 'Shade each triangle flat instead of smoothing')}
+          {T('smooth', 'Smooth shading', 'Hide the facets of curved surfaces')}
           {T('edges', 'Outline edges')}
           {s.edges && <Slider label="Edge width" value={s.edgeWidth} min={0.5} max={4} step={0.1} reset={1.1} show={(v) => v.toFixed(1)} on={(v) => set({ edgeWidth: v })} />}
           {T('wire', 'Wireframe')}
@@ -421,7 +421,7 @@ function ViewPanel() {
         </section>
         <section><h3>Camera and backdrop</h3>
           <Slider label="Field of view" value={s.fov} min={10} max={90} step={1} reset={32} show={(v) => `${v}°`} on={(v) => { const c = st.viewer.controls; c.dist *= Math.tan((s.fov * Math.PI) / 360) / Math.tan((v * Math.PI) / 360); set({ fov: v }) }} />
-          {T('ortho', 'Orthographic')}{T('grid', 'Grid')}
+          {T('ortho', 'Orthographic')}{T('inertia', 'Keep turning after release', 'The view glides to a stop when you let go of the mouse')}{T('grid', 'Grid')}
           <Seg label="Backdrop" value={s.bg} items={[['auto', 'Theme'], ['black', 'Black'], ['white', 'White'], ['blueprint', 'Blue']]} on={(v) => set({ bg: v })} />
           <Seg label="Up axis" value={st.model.value!.up} items={[['y', 'Y'], ['z', 'Z']]} on={(v) => { const m = st.model.value!; m.up = v; st.model.value = { ...m }; st.viewer.b!.model.up = v; const o = st.oldModel.value, d = st.diff.value; st.viewer.setModel(st.model.value, false); if (o && d) { o.up = v; st.viewer.setDiff(o, d) } }} />
         </section>

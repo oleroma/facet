@@ -21,10 +21,11 @@ export interface ViewSettings {
   edgeWidth: number
   wire: boolean
   points: boolean
-  flatNormals: boolean
+  smooth: boolean
   grid: boolean
   shadow: boolean
   ortho: boolean
+  inertia: boolean
   fov: number
   msaa: number
   samples: number
@@ -80,6 +81,9 @@ interface SideSet {
 interface LineSet { group: Group; front: Mesh; back: Mesh; dispose(): void }
 
 interface Loaded { model: Model; group: Group; body: Mesh; edges: LineSet; scene: Object3D | null }
+
+/** The angle a model is first shown from. */
+export const HOME = { az: 0.72, el: 0.42 }
 
 export class Viewer {
   r: WebGLRenderer
@@ -156,7 +160,7 @@ export class Viewer {
     this.controls.onChange = () => this.invalidate()
     this.controls.pick = (x, y) => this.hit(x, y)?.point ?? null
     canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true })
-    canvas.addEventListener('webglcontextrestored', () => { this.lost = false; this.rtKey = ''; this.envs.clear(); this.pmrem = new PMREMGenerator(this.r); this.applyEnv(); this.r.shadowMap.needsUpdate = true; this.invalidate() })
+    canvas.addEventListener('webglcontextrestored', () => { this.lost = false; this.rtKey = ''; this.fences = []; this.envs.clear(); this.pmrem = new PMREMGenerator(this.r); this.applyEnv(); this.r.shadowMap.needsUpdate = true; this.invalidate() })
 
     this.scene.add(this.root, this.key, this.key.target, new AmbientLight(0xffffff, 0.12))
     this.key.castShadow = true
@@ -246,7 +250,17 @@ export class Viewer {
     return { group, front, back, dispose: () => { g.dispose(); this.drop(front.material as Material); this.drop(back.material as Material) } }
   }
 
-  private drop(m: Material) { m.dispose(); const i = this.mats.indexOf(m); if (i >= 0) this.mats.splice(i, 1) }
+  private programs = new Set<unknown>()
+  /**
+   * Let go of a material. The graphics driver throws a shader away with its last material and then takes up
+   * to a second to build it again, with the view frozen, so the first material of each shader stays.
+   */
+  private drop(m: Material) {
+    const own = [...((this.r.properties.get(m) as { programs?: Map<string, unknown> }).programs?.values() ?? [])]
+    if (own.some((p) => !this.programs.has(p))) own.forEach((p) => this.programs.add(p))
+    else m.dispose()
+    const i = this.mats.indexOf(m); if (i >= 0) this.mats.splice(i, 1)
+  }
 
   // ---- Content -----------------------------------------------------------
 
@@ -409,7 +423,7 @@ export class Viewer {
     const p = PALETTES[s.palette]
     u.uAdd.value.set(p.add); u.uDel.value.set(p.del); u.uMod.value.set(p.mod); u.uTopoC.value.set(p.topo)
     u.uShade.value = { studio: 0, original: 0, clay: 1, metal: 2, zebra: 3, normals: 4, flat: 5, xray: 0 }[s.shade]
-    u.uFlat.value = s.flatNormals ? 1 : 0
+    u.uFlat.value = s.smooth ? 0 : 1
     u.uWire.value = s.wire ? 1 : 0
     u.uBackMark.value = s.backfaces ? 1 : 0
     u.uSectionOn.value = s.section !== 'off' ? 1 : 0
@@ -418,7 +432,7 @@ export class Viewer {
     u.uTint.value = 1
     u.uWireC.value.set(s.shade === 'xray' || (s.shade === 'flat' && !s.dark) ? '#59616e' : '#0b0d10')
     const c = this.controls
-    c.fov = s.fov; c.isOrtho = s.ortho
+    c.fov = s.fov; c.isOrtho = s.ortho; c.inertia = s.inertia
     this.grid.visible = s.grid
     ;(this.grid.material as ShaderMaterial).uniforms.uGridOp.value = s.dark ? 1 : 0.9
     ;(this.grid.material as ShaderMaterial).uniforms.uC.value.set(s.dark ? '#8a93a3' : '#5b6472')
@@ -559,20 +573,49 @@ export class Viewer {
   private loop = (t: number) => {
     this.raf = 0
     if (this.lost) return
+    // Frames sent faster than the graphics chip can draw them queue up, and then the picture trails the mouse.
+    // Skip this turn instead; the camera keeps following the mouse and the next frame shows where it is by then.
+    if (this.behind()) { this.raf = requestAnimationFrame(this.loop); return }
     const gap = t - this.last
     // Frames that follow each other tell how fast this computer draws; pauses do not.
     if (this.running && gap < 3000) this.pace += (gap - this.pace) * 0.25
+    // A single long frame means nothing; several in a row while moving do, sooner the longer they are.
+    if (this.moving && this.running && this.cheap > 0.5) {
+      this.slow = Math.max(0, this.slow + (gap > 34 ? Math.min(3, gap / 34) : -1))
+      if (this.slow >= 6) { this.cheap -= 0.25; this.slow = 0 }
+    }
     const dt = Math.min(0.05, gap / 1000 || 0.016)
     this.last = t
     const moving = this.controls.tick(dt)
+    this.moving = moving || (this.controls.busy && this.dirty)
     if (moving || this.dirty) this.samples = 0
     this.dirty = false
     if (!this.settings) return
     this.draw()
+    this.fence()
     const want = this.wanted()
     this.onSamples(this.samples, want)
     this.running = moving || this.samples < want
     if (this.running) this.raf = requestAnimationFrame(this.loop)
+  }
+
+  private fences: WebGLSync[] = []
+  private fence() {
+    const gl = this.r.getContext() as WebGL2RenderingContext
+    const f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+    if (f) this.fences.push(f)
+    gl.flush()
+  }
+  private behind() {
+    const gl = this.r.getContext() as WebGL2RenderingContext
+    while (this.fences.length && gl.getSyncParameter(this.fences[0], gl.SYNC_STATUS) === gl.SIGNALED) gl.deleteSync(this.fences.shift()!)
+    // One more frame may wait while moving, for smoothness; refining never needs it.
+    return this.fences.length > (this.controls.busy ? 1 : 0)
+  }
+
+  /** Wait for a pause in which work that blocks the page for a moment will not be felt. */
+  async quiet() {
+    while (this.controls.busy) await new Promise((r) => setTimeout(r, 120))
   }
 
   /** Dithered blends need several samples to look smooth, whatever the setting says. */
@@ -590,8 +633,15 @@ export class Viewer {
     const msaa = Math.min(s.msaa, this.r.capabilities.maxSamples)
     const key = `${w}x${h}@${msaa}`
     if (key === this.rtKey) return
+    this.samples = 0
+    // The buffers of the last size are kept, because moving and resting may use different sizes.
+    const now = this.rt ? { key: this.rtKey, rt: this.rt, ao: this.aoRT, acc: this.acc } : null
+    const other = this.spare
+    this.spare = now?.key ? now : null
     this.rtKey = key
-    this.rt?.depthTexture?.dispose(); this.rt?.dispose(); this.aoRT?.dispose(); this.acc?.forEach((x) => x.dispose())
+    if (other?.key === key) { this.rt = other.rt; this.aoRT = other.ao; this.acc = other.acc; return }
+    if (other) { other.rt.depthTexture?.dispose(); other.rt.dispose(); other.ao.dispose(); other.acc.forEach((x) => x.dispose()) }
+    if (now && !now.key) { now.rt.depthTexture?.dispose(); now.rt.dispose(); now.ao.dispose(); now.acc.forEach((x) => x.dispose()) }
     const depthTexture = new DepthTexture(w, h, UnsignedIntType)
     this.rt = new WebGLRenderTarget(w, h, { type: HalfFloatType, format: RGBAFormat, samples: msaa, depthTexture, depthBuffer: true })
     const plain = { minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: false } as const
@@ -616,6 +666,12 @@ export class Viewer {
     return [{ rect: F, full: F, which: 'mix' }]
   }
 
+  private spare: { key: string; rt: WebGLRenderTarget; ao: WebGLRenderTarget; acc: [WebGLRenderTarget, WebGLRenderTarget] } | null = null
+  private moving = false
+  /** Resolution while moving, compared with a still picture. Lowered only on computers that need it. */
+  private cheap = 1
+  private slow = 0
+
   draw(opt: { w?: number; h?: number; clear?: boolean } = {}) {
     const s = this.settings, el = this.canvas.parentElement!
     const dpr = Math.min(window.devicePixelRatio || 1, 3)
@@ -623,10 +679,11 @@ export class Viewer {
     if (!cw || !ch) return
     if (cw !== this.w || ch !== this.h || this.r.getPixelRatio() !== dpr) { this.w = cw; this.h = ch; this.r.setPixelRatio(dpr); this.r.setSize(cw, ch, false) }
     // While the camera moves, very dense screens can drop to a cheaper scale; still frames are always full.
-    const W = Math.max(2, Math.round(cw * dpr * s.scale)), H = Math.max(2, Math.round(ch * dpr * s.scale))
+    const scale = s.scale * (this.moving && !opt.w ? this.cheap : 1)
+    const W = Math.max(2, Math.round(cw * dpr * scale)), H = Math.max(2, Math.round(ch * dpr * scale))
     this.target(W, H)
     const rt = this.rt!, r = this.r
-    this.u.uPx.value = dpr * s.scale
+    this.u.uPx.value = dpr * scale
     const n = this.samples
     this.u.uFrame.value = n
     // Later samples move the light a little, which turns hard shadow borders soft.
@@ -667,7 +724,7 @@ export class Viewer {
     rt.scissorTest = false
     rt.viewport.set(0, 0, W, H)
 
-    const ao = s.ao > 0 && !(this.pace > 45 && this.controls.dragging) && s.shade !== 'xray' && s.shade !== 'normals' && s.shade !== 'flat'
+    const ao = s.ao > 0 && !(this.cheap < 1 && this.moving && !opt.w) && s.shade !== 'xray' && s.shade !== 'normals' && s.shade !== 'flat'
     if (ao) {
       const A = this.ao.uniforms
       A.tDepth.value = rt.depthTexture
@@ -693,7 +750,7 @@ export class Viewer {
     f.uBgA.value.set(this.bgColors[0]).convertLinearToSRGB(); f.uBgB.value.set(this.bgColors[1]).convertLinearToSRGB()
     f.uExposure.value = s.exposure; f.uTone.value = { neutral: 0, aces: 1, agx: 2, none: 3 }[s.tone]
     f.uClear.value = opt.clear ? 1 : 0; f.uPx.value = dpr; f.uRes.value.set(W, H)
-    this.acc[0].texture.minFilter = this.acc[0].texture.magFilter = s.scale === 1 ? NearestFilter : 1006 as any
+    this.acc[0].texture.minFilter = this.acc[0].texture.magFilter = scale === 1 ? NearestFilter : 1006 as any
     r.setRenderTarget(null)
     this.pass(this.final, null)
     this.controls.update(cw / ch)
@@ -726,9 +783,6 @@ export class Viewer {
 
   /** Draw a model, with what it changed, into a small picture. Does not disturb the main view. */
   async thumbnail(m: Model, prev: Model | null, d: DiffResult | null, regs: Region[], w = 560, h = 350): Promise<Blob> {
-    const keep = { ...this.u }
-    const saved = Object.fromEntries(Object.entries(this.u).map(([k, v]) => [k, v.value]))
-    const hidden = this.root.visible
     const l = this.load(m)
     let old: Loaded | null = null, set: { a: SideSet; b: SideSet } | null = null
     if (prev && d && !d.identical) { old = this.load(prev); set = { a: this.side(old, d.a, true), b: this.side(l, d.b, false) } }
@@ -737,7 +791,58 @@ export class Viewer {
     root.rotation.x = m.up === 'z' ? -Math.PI / 2 : 0
     for (const x of [l, old]) if (x) root.add(x.group)
     if (set) root.add(set.a.group, set.b.group)
-    tmp.add(root); this.scene.add(tmp)
+    tmp.add(root)
+    // Build the shaders first and let the main view go on meanwhile.
+    let leave = this.stageThumb(m, l, old, set, d, regs, tmp, root, w, h)
+    this.r.setRenderTarget(this.thumbRT)
+    const ready = this.r.compileAsync(tmp, leave.cam, this.scene)
+    this.r.setRenderTarget(null)
+    leave.undo()
+    await ready
+    await this.quiet()
+    leave = this.stageThumb(m, l, old, set, d, regs, tmp, root, w, h)
+    let done: Promise<unknown>, out: WebGLRenderTarget
+    const px = new Uint8Array(w * h * 4)
+    try {
+      out = new WebGLRenderTarget(w, h, { depthBuffer: false })
+      this.r.setRenderTarget(this.thumbRT); this.r.clear()
+      this.r.render(this.scene, leave.cam)
+      const f = this.final.uniforms, before = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value]))
+      f.tColor.value = this.thumbRT!.texture; f.uClear.value = 1; f.uExposure.value = 1.05; f.uTone.value = 0
+      this.pass(this.final, out)
+      for (const k in before) f[k].value = before[k]
+      // Started here, awaited after the scene is back to normal, so the main view never shows any of this.
+      done = this.r.readRenderTargetPixelsAsync(out, 0, 0, w, h, px)
+      this.r.setRenderTarget(null)
+    } finally {
+      leave.undo()
+      if (set) for (const s of [set.a, set.b]) {
+        s.same.geometry.setIndex(null); s.same.geometry.dispose(); s.changed.geometry.dispose(); s.points.geometry.dispose()
+        for (const x of [s.same, s.changed, s.ghost, s.points, s.pointsHid]) this.drop(x.material as Material)
+        s.edges.dispose(); s.travel.dispose()
+      }
+      for (const x of [l, old]) if (x) { x.body.geometry.dispose(); this.drop(x.body.material as Material); x.edges.dispose(); if (x.scene) x.group.remove(x.scene) }
+      this.invalidate(true)
+    }
+    await done
+    out.dispose()
+    const cv = new OffscreenCanvas(w, h), g = cv.getContext('2d')!, img = g.createImageData(w, h)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, j = ((h - 1 - y) * w + x) * 4, al = px[j + 3]
+      // The shader wrote premultiplied colour; canvas data is straight.
+      for (let k = 0; k < 3; k++) img.data[i + k] = al ? Math.min(255, (px[j + k] * 255) / al) : 0
+      img.data[i + 3] = al
+    }
+    g.putImageData(img, 0, 0)
+    return cv.convertToBlob({ type: 'image/webp', quality: 0.9 })
+  }
+
+  /** Put a thumbnail's objects, light and settings in place of the main view's. Call undo before anything else is drawn. */
+  private stageThumb(m: Model, l: Loaded, old: Loaded | null, set: { a: SideSet; b: SideSet } | null, d: DiffResult | null, regs: Region[], tmp: Group, root: Group, w: number, h: number) {
+    const keep = { ...this.u }
+    const saved = Object.fromEntries(Object.entries(this.u).map(([k, v]) => [k, v.value]))
+    const hidden = this.root.visible
+    this.scene.add(tmp)
     this.root.visible = false
     const vis = [this.grid.visible, this.ground.visible, this.bounds?.group.visible]
     this.grid.visible = this.ground.visible = false
@@ -745,92 +850,61 @@ export class Viewer {
     const cast = this.key.castShadow
     this.key.castShadow = false
     const intensity = this.key.intensity
-    let done: Promise<unknown>, finish!: () => Promise<Blob>
     this.key.intensity = 1.7
-    try {
-      const u = this.u
-      const tol = d ? d.diag * 1e-5 : 0
-      u.uTol.value = tol; u.uRange.value = Math.max(d?.maxDev ?? 1, tol * 2); u.uHeat.value = 0; u.uWarp.value = 1; u.uShade.value = 0; u.uFlat.value = 0
-      u.uWire.value = 0; u.uTopo.value = 0; u.uSectionOn.value = 0; u.uPx.value = 1; u.uRes.value.set(w, h); u.uFrame.value = 0
-      const color = '#b4bac4'
-      this.bodyStyle(l.body.material as any, { color })
-      if (l.scene) l.scene.visible = false
-      if (old) { old.group.visible = false }
-      if (set) {
-        l.body.visible = false
-        for (const s of [set.a, set.b]) { this.bodyStyle(s.same.material as any, { color }); this.bodyStyle(s.changed.material as any, { color }); this.bodyStyle(s.ghost.material as any, { color }); s.pointsHid.visible = s.points.visible = false }
-        set.a.same.visible = set.a.changed.visible = false; set.b.ghost.visible = false
-        set.a.travel.group.visible = false
-      }
-      ;(l.edges.front.material as ShaderMaterial).uniforms.uOpacity.value = 0.65
-      root.updateMatrixWorld(true)
-      if (set) for (const x of [set.a, set.b]) x.room.value = x.spacing ? 2 : 1e6
-      const c = new Controls(document.createElement('div'))
-      const { min, max } = m.stats
-      const lo = new Vector3(...min), hi = new Vector3(...max)
-      c.radius = Math.max(lo.distanceTo(hi) / 2, 1e-6)
-      c.target.copy(lo).add(hi).multiplyScalar(0.5).applyMatrix4(root.matrixWorld); c.home.copy(c.target)
-      c.fov = 26; c.az = 0.72; c.el = 0.5
-      // Turn to the side where the largest change is.
-      if (regs[0]) {
-        const p = new Vector3(...regs[0].center).applyMatrix4(root.matrixWorld).sub(c.target)
-        if (Math.hypot(p.x, p.z) > c.radius * 0.2) { const a = Math.atan2(p.x, p.z); c.az = Math.round((a - 0.72) / (Math.PI / 2)) * (Math.PI / 2) + 0.72 }
-        if (p.y < -c.radius * 0.3 && regs[0].kind === 'added') c.el = -0.35
-      }
-      c.dist = c.fitDist(c.radius, w / h) * 0.74
-      c.update(w / h)
-      this.key.position.copy(c.target).addScaledVector(this.keyDir, c.radius * 4); this.key.target.position.copy(c.target)
-      this.key.updateMatrixWorld(); this.key.target.updateMatrixWorld()
-      u.uSpan.value = c.radius
-      if (!this.thumbRT) this.thumbRT = new WebGLRenderTarget(w, h, { type: HalfFloatType, samples: 4 })
-      const out = new WebGLRenderTarget(w, h, { depthBuffer: false })
-      this.r.setRenderTarget(this.thumbRT); this.r.clear()
-      this.r.render(this.scene, c.persp)
-      const f = this.final.uniforms, old2 = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value]))
-      f.tColor.value = this.thumbRT.texture; f.uClear.value = 1; f.uExposure.value = 1.05; f.uTone.value = 0
-      this.pass(this.final, out)
-      for (const k in old2) f[k].value = old2[k]
-      const px = new Uint8Array(w * h * 4)
-      // Started here, awaited after the scene is back to normal, so the main view never shows any of this.
-      done = this.r.readRenderTargetPixelsAsync(out, 0, 0, w, h, px)
-      this.r.setRenderTarget(null)
-      finish = async () => {
-        await done
-        out.dispose()
-        const cv = new OffscreenCanvas(w, h), g = cv.getContext('2d')!, img = g.createImageData(w, h)
-        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-          const i = (y * w + x) * 4, j = ((h - 1 - y) * w + x) * 4, al = px[j + 3]
-          // The shader wrote premultiplied colour; canvas data is straight.
-          for (let k = 0; k < 3; k++) img.data[i + k] = al ? Math.min(255, (px[j + k] * 255) / al) : 0
-          img.data[i + 3] = al
-        }
-        g.putImageData(img, 0, 0)
-        return cv.convertToBlob({ type: 'image/webp', quality: 0.9 })
-      }
-    } finally {
-      this.scene.remove(tmp)
-      for (const k in saved) keep[k].value = saved[k]
-      if (set) for (const s of [set.a, set.b]) {
-        s.same.geometry.setIndex(null); s.same.geometry.dispose(); s.changed.geometry.dispose(); s.points.geometry.dispose()
-        for (const x of [s.same, s.changed, s.ghost, s.points, s.pointsHid]) this.drop(x.material as Material)
-        s.edges.dispose(); s.travel.dispose()
-      }
-      for (const x of [l, old]) if (x) { x.body.geometry.dispose(); this.drop(x.body.material as Material); x.edges.dispose(); if (x.scene) x.group.remove(x.scene) }
-      this.root.visible = hidden
-      ;[this.grid.visible, this.ground.visible] = vis as [boolean, boolean]
-      if (this.bounds) this.bounds.group.visible = !!vis[2]
-      this.key.castShadow = cast; this.key.intensity = intensity; this.key.target.position.copy(this.center); this.key.target.updateMatrixWorld()
-      this.invalidate(true)
+    const u = this.u
+    const tol = d ? d.diag * 1e-5 : 0
+    u.uTol.value = tol; u.uRange.value = Math.max(d?.maxDev ?? 1, tol * 2); u.uHeat.value = 0; u.uWarp.value = 1; u.uShade.value = 0; u.uFlat.value = this.settings.smooth ? 0 : 1
+    u.uWire.value = 0; u.uTopo.value = 0; u.uSectionOn.value = 0; u.uPx.value = 1; u.uRes.value.set(w, h); u.uFrame.value = 0
+    const color = '#b4bac4'
+    this.bodyStyle(l.body.material as any, { color })
+    if (l.scene) l.scene.visible = false
+    if (old) { old.group.visible = false }
+    if (set) {
+      l.body.visible = false
+      for (const s of [set.a, set.b]) { this.bodyStyle(s.same.material as any, { color }); this.bodyStyle(s.changed.material as any, { color }); this.bodyStyle(s.ghost.material as any, { color }); s.pointsHid.visible = s.points.visible = false }
+      set.a.same.visible = set.a.changed.visible = false; set.b.ghost.visible = false
+      set.a.travel.group.visible = false
     }
-    return finish()
+    ;(l.edges.front.material as ShaderMaterial).uniforms.uOpacity.value = 0.65
+    root.updateMatrixWorld(true)
+    if (set) for (const x of [set.a, set.b]) x.room.value = x.spacing ? 2 : 1e6
+    const c = new Controls(document.createElement('div'))
+    const { min, max } = m.stats
+    const lo = new Vector3(...min), hi = new Vector3(...max)
+    c.radius = Math.max(lo.distanceTo(hi) / 2, 1e-6)
+    c.target.copy(lo).add(hi).multiplyScalar(0.5).applyMatrix4(root.matrixWorld); c.home.copy(c.target)
+    c.fov = 26; c.az = 0.72; c.el = 0.5
+    // Turn to the side where the largest change is.
+    if (regs[0]) {
+      const p = new Vector3(...regs[0].center).applyMatrix4(root.matrixWorld).sub(c.target)
+      if (Math.hypot(p.x, p.z) > c.radius * 0.2) { const a = Math.atan2(p.x, p.z); c.az = Math.round((a - 0.72) / (Math.PI / 2)) * (Math.PI / 2) + 0.72 }
+      if (p.y < -c.radius * 0.3 && regs[0].kind === 'added') c.el = -0.35
+    }
+    c.dist = c.fitDist(c.radius, w / h) * 0.74
+    c.update(w / h)
+    this.key.position.copy(c.target).addScaledVector(this.keyDir, c.radius * 4); this.key.target.position.copy(c.target)
+    this.key.updateMatrixWorld(); this.key.target.updateMatrixWorld()
+    u.uSpan.value = c.radius
+    if (!this.thumbRT) this.thumbRT = new WebGLRenderTarget(w, h, { type: HalfFloatType, samples: 4 })
+    return {
+      cam: c.persp,
+      undo: () => {
+        this.scene.remove(tmp)
+        for (const k in saved) keep[k].value = saved[k]
+        this.root.visible = hidden
+        ;[this.grid.visible, this.ground.visible] = vis as [boolean, boolean]
+        if (this.bounds) this.bounds.group.visible = !!vis[2]
+        this.key.castShadow = cast; this.key.intensity = intensity; this.key.target.position.copy(this.center); this.key.target.updateMatrixWorld()
+      },
+    }
   }
 
   // ---- Camera and picking --------------------------------------------------
 
   frame(instant = false, dir?: { az: number; el: number }) {
     const el = this.canvas.parentElement!
-    const aspect = (el.clientWidth || 1) / (el.clientHeight || 1)
-    this.controls.go({ target: this.center, dist: this.controls.fitDist(this.radius, aspect), ...(dir ?? {}), ...(instant && !dir ? { az: 0.72, el: 0.42 } : {}) }, instant)
+    const aspect = ((el.clientWidth || 1) / (el.clientHeight || 1)) * (this.sides && this.settings?.mode === 'side' ? 0.5 : 1)
+    this.controls.go({ target: this.center, dist: this.controls.fitDist(this.radius, aspect), ...(dir ?? {}), ...(instant && !dir ? HOME : {}) }, instant)
   }
 
   /** Fly to a place on the model and look at it from its outer side. */

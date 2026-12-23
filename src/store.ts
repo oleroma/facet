@@ -12,7 +12,7 @@ export const WORK = 'work'
 export const base = (p: string) => p.split(/[\\/]/).pop()!
 
 export const DEFAULTS: ViewSettings = {
-  shade: 'studio', mode: 'changes', edges: true, edgeWidth: 1.1, wire: false, points: false, flatNormals: false, grid: true, shadow: true, ortho: false, fov: 32,
+  shade: 'studio', mode: 'changes', edges: true, edgeWidth: 1.1, wire: false, points: false, smooth: false, grid: true, shadow: true, ortho: false, inertia: false, fov: 32,
   msaa: 4, samples: 24, scale: 1, ao: 0.7, aoRadius: 0.12, env: 'studio', envRot: 0, exposure: 1, light: 1, tone: 'neutral', bg: 'auto', color: '#b4bac4', backfaces: false,
   section: 'off', sectionAt: 0.5, sectionFlip: false, bounds: false,
   tol: 0, range: 1, blend: 0.5, exaggerate: 1, fade: 1, xrayChanges: true, ghost: true, travel: true, diffEdges: true, diffPoints: true, topo: false, heatSigned: true,
@@ -287,11 +287,12 @@ async function work() {
   while (queue.length && my === ticket) {
     // Let the person's own request go first.
     while (busy.value) await new Promise((r) => setTimeout(r, 80))
+    await viewer.quiet()
     const i = queue.shift()!
     const r = revisions.value[i], prev: Revision | undefined = revisions.value[i + 1]
     if (!r) continue
     const put = (t: Thumb) => { if (my === ticket) thumbs.value = { ...thumbs.value, [r.hash]: t } }
-    const key = `t3-${r.blob}-${prev?.blob.slice(0, 16) ?? 'first'}`
+    const key = `t4${settings.value.smooth ? 's' : ''}-${r.blob}-${prev?.blob.slice(0, 16) ?? 'first'}`
     try {
       const [img, meta] = await Promise.all([host.cacheGet(key + '.webp'), host.cacheGet(key + '.json')])
       if (img && meta) { put({ ...JSON.parse(new TextDecoder().decode(meta)), url: URL.createObjectURL(new Blob([img as BlobPart], { type: 'image/webp' })) }); continue }
@@ -299,7 +300,7 @@ async function work() {
       const root = repo.value!.root
       const get = async (x: Revision) => {
         let m = held.get(x.blob)
-        if (!m) { m = await loadModel(bg!, { key: x.blob, name: base(x.path), data: await host.blob(root, x.blob), sibling: (rel) => host.blobSibling(root, x.hash, x.path, rel), lite: true }); held.set(x.blob, m) }
+        if (!m) { await viewer.quiet(); m = await loadModel(bg!, { key: x.blob, name: base(x.path), data: await host.blob(root, x.blob), sibling: (rel) => host.blobSibling(root, x.hash, x.path, rel), lite: true }); held.set(x.blob, m) }
         return m
       }
       const m = await get(r)
@@ -308,6 +309,7 @@ async function work() {
         try {
           p = await get(prev)
           d = await bg.call<DiffResult>('diff', { a: p.key, b: m.key, tol: Math.hypot(...m.stats.size) * 1e-5, budget: 60_000 })
+          await viewer.quiet()
           places = findRegions(d, d.diag * 1e-5)
         } catch { p = null; d = null /* the older version may not load; show this one alone */ }
       }

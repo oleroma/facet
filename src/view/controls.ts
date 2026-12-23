@@ -18,7 +18,12 @@ export class Controls {
   pick: (x: number, y: number) => Vector3 | null = () => null
   onClick: (e: PointerEvent) => void = () => {}
   enabled = true
+  /** Keep turning for a moment after the button is released. */
+  inertia = false
+  /** When the person last moved the view, so that background work can wait. */
+  touched = -Infinity
   private goal: { target: Vector3; dist: number; az: number; el: number } | null = null
+  /** Turning speed in radians per second. */
   private vel = { az: 0, el: 0 }
   private down: { x: number; y: number; b: number; sx: number; sy: number; moved: boolean; t: number } | null = null
 
@@ -27,40 +32,46 @@ export class Controls {
       if (!this.enabled) return
       if (e.target !== dom) return
       dom.setPointerCapture(e.pointerId)
-      this.goal = null; this.vel.az = this.vel.el = 0
+      this.goal = null; this.vel.az = this.vel.el = 0; this.touched = performance.now()
       this.down = { x: e.clientX, y: e.clientY, b: e.button, sx: e.clientX, sy: e.clientY, moved: false, t: performance.now() }
     })
     dom.addEventListener('pointermove', (e) => {
       const d = this.down
       if (!d) return
       const dx = e.clientX - d.x, dy = e.clientY - d.y
-      if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 4) return
-      d.moved = true; d.x = e.clientX; d.y = e.clientY
+      if (!dx && !dy) return
+      // The view follows from the first pixel; a press that travels less than this still counts as a click.
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) >= 4) d.moved = true
+      d.x = e.clientX; d.y = e.clientY
+      const now = performance.now(), dt = Math.max(1, now - d.t) / 1000
+      this.touched = now
       if (d.b === 0 && !e.shiftKey && !e.ctrlKey) {
         const k = 5.2 / dom.clientHeight
-        this.vel.az = -dx * k; this.vel.el = dy * k
-        this.az += this.vel.az
-        this.el = clampEl(this.el + this.vel.el)
+        // Average over about 40 ms, because single events are too uneven to give a speed.
+        const w = 1 - Math.exp(-dt / 0.04)
+        this.vel.az += ((-dx * k) / dt - this.vel.az) * w; this.vel.el += ((dy * k) / dt - this.vel.el) * w
+        this.az -= dx * k
+        this.el = clampEl(this.el + dy * k)
       } else if (e.ctrlKey && d.b === 0) this.dist *= Math.exp(dy * 0.006)
       else this.pan(dx, dy)
-      d.t = performance.now()
+      d.t = now
       this.onChange(true)
     })
     const up = (e: PointerEvent) => {
       const d = this.down
       this.down = null
       if (!d) return
+      if (!this.inertia || !d.moved || d.b !== 0 || e.shiftKey || e.ctrlKey || performance.now() - d.t > 60) this.vel.az = this.vel.el = 0
       if (!d.moved) { if (d.b === 0) this.onClick(e); return }
-      if (d.b !== 0 || performance.now() - d.t > 60) this.vel.az = this.vel.el = 0
       this.onChange(true)
     }
     dom.addEventListener('pointerup', up)
-    dom.addEventListener('pointercancel', () => { this.down = null })
+    dom.addEventListener('pointercancel', () => { this.down = null; this.vel.az = this.vel.el = 0 })
     dom.addEventListener('contextmenu', (e) => e.preventDefault())
     dom.addEventListener('wheel', (e) => {
       if (!this.enabled) return
       e.preventDefault()
-      this.goal = null
+      this.goal = null; this.vel.az = this.vel.el = 0; this.touched = performance.now()
       const unit = e.deltaMode === 1 ? 33 : 1
       const k = Math.exp(Math.max(-240, Math.min(240, e.deltaY * unit)) * (e.ctrlKey ? 0.008 : 0.0014))
       this.zoomAt(e.clientX, e.clientY, k)
@@ -74,6 +85,8 @@ export class Controls {
 
   get camera() { return this.isOrtho ? this.ortho : this.persp }
   get dragging() { return !!this.down?.moved }
+  /** Is a button held, or did the view move a moment ago? */
+  get busy() { return !!this.down || !!this.goal || performance.now() - this.touched < 400 }
 
   private pan(dx: number, dy: number) {
     const s = (2 * this.dist * Math.tan((this.fov * Math.PI) / 360)) / this.dom.clientHeight
@@ -129,13 +142,13 @@ export class Controls {
       }
       return true
     }
-    if (!this.down && (Math.abs(this.vel.az) > 2e-4 || Math.abs(this.vel.el) > 2e-4)) {
-      const f = Math.exp(-dt * 9)
+    if (!this.down && Math.hypot(this.vel.az, this.vel.el) > 0.02) {
+      this.az += this.vel.az * dt; this.el = clampEl(this.el + this.vel.el * dt)
+      const f = Math.exp(-dt * 7)
       this.vel.az *= f; this.vel.el *= f
-      this.az += this.vel.az; this.el = clampEl(this.el + this.vel.el)
       return true
     }
-    return !!this.down?.moved
+    return false
   }
 
   update(aspect: number) {

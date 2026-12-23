@@ -57,32 +57,80 @@ async function info(file) {
   }
 }
 
+const RAW = ['--raw', '--no-abbrev', '-z', '--no-ext-diff', '--no-textconv']
+
+/** Commits reachable from `rev` that changed this exact path, newest first. */
+async function commits(cwd, rev, rel, limit) {
+  const out = await text(cwd, ['--literal-pathspecs', 'log', `-n${limit}`, ...RAW, '--no-renames',
+    '--format=%x1e%H%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%b%x1f', rev, '--', rel])
+  const list = []
+  for (const rec of out.split('\x1e').slice(1)) {
+    const [hash, author, date, refs, subject, body, raw = ''] = rec.split('\x1f')
+    // raw, NUL separated: ":<mode> <mode> <old> <new> <status>" path
+    const f = raw.split('\0').map((s) => s.replace(/^\n+/, '')).filter(Boolean)
+    const i = f.findIndex((s) => s.startsWith(':'))
+    if (i < 0) continue
+    const [, , , blob, status] = f[i].split(' ')
+    list.push({
+      hash, author, date, subject, body: body.trim(),
+      refs: refs ? refs.split(', ').map((s) => s.replace('HEAD -> ', '')).filter((s) => s !== 'HEAD') : [],
+      blob, status: status[0], path: f[i + 1], from: null, size: 0,
+    })
+  }
+  return list
+}
+
+/**
+ * The path a file had before the commit that added it, or null if it was new there.
+ * `git log --follow` is no use for this: it also accepts copies, so any new model that resembles
+ * another one in the repository inherits that model's history. Here the old file must be gone
+ * after the commit, and a file that changed its name as well as its content must be mostly the same.
+ */
+async function renamedFrom(cwd, rev) {
+  const f = (await text(cwd, ['diff-tree', '-r', '--no-commit-id', ...RAW, '-M30%', '--diff-filter=R', rev.hash])).split('\0')
+  for (let i = 0; i + 2 < f.length; i += 3) {
+    if (f[i + 2] !== rev.path) continue
+    const from = f[i + 1], alike = Number(f[i].split(' ')[4].slice(1))
+    if (alike === 100) return from
+    if (path.posix.extname(from).toLowerCase() !== path.posix.extname(rev.path).toLowerCase()) return null
+    if (path.posix.basename(from) === path.posix.basename(rev.path)) return from
+    if (related(from, rev.path)) return from
+    // All LFS pointers look alike, whatever they point to.
+    return alike >= 60 && !(await isPointer(cwd, rev.blob)) ? from : null
+  }
+  return null
+}
+
+/** bracket.stl and bracket-v2.stl are versions of one model; part-1.stl and part-2.stl need not be. */
+function related(a, b) {
+  const [x, y] = [a, b].map((p) => path.posix.parse(p).name.toLowerCase()).sort((p, q) => p.length - q.length)
+  return x.length > 2 && y.startsWith(x) && /^([\s._(-]|v?\d)/.test(y.slice(x.length))
+}
+
+async function isPointer(cwd, sha) {
+  if (Number(await text(cwd, ['cat-file', '-s', sha])) > 1024) return false
+  return (await git(cwd, ['cat-file', 'blob', sha])).subarray(0, LFS.length).equals(LFS)
+}
+
 /** Every commit that changed the file, newest first, following renames. */
 async function history(file, { limit = 300 } = {}) {
   const repo = await info(file)
   if (!repo.ok) return { repo, revisions: [], dirty: false }
   const cwd = repo.root
-  let out = ''
-  try {
-    out = await text(cwd, ['log', '--follow', `-n${limit}`, '--raw', '--no-abbrev', '-z', '-M30%', '--no-ext-diff', '--no-textconv',
-      '--format=%x1e%H%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%b%x1f', '--', repo.rel])
-  } catch { /* a repository with no commits yet */ }
   const revisions = []
-  for (const rec of out.split('\x1e').slice(1)) {
-    const [hash, author, date, refs, subject, body, raw = ''] = rec.split('\x1f')
-    // raw, NUL separated: ":<mode> <mode> <old> <new> <status>" path [newpath]
-    const f = raw.split('\0').map((s) => s.replace(/^\n+/, '')).filter(Boolean)
-    const i = f.findIndex((s) => s.startsWith(':'))
-    if (i < 0) continue
-    const [, , , blob, status] = f[i].split(' ')
-    const renamed = status[0] === 'R' || status[0] === 'C'
-    const p = renamed ? f[i + 2] : f[i + 1]
-    revisions.push({
-      hash, author, date, subject, body: body.trim(),
-      refs: refs ? refs.split(', ').map((s) => s.replace('HEAD -> ', '')).filter((s) => s !== 'HEAD') : [],
-      blob, status: status[0], path: p, from: renamed ? f[i + 1] : null, size: 0,
-    })
-  }
+  try {
+    let rev = 'HEAD', rel = repo.rel
+    while (revisions.length < limit) {
+      const part = await commits(cwd, rev, rel, limit - revisions.length)
+      revisions.push(...part)
+      const first = part.at(-1)
+      if (first?.status !== 'A') break
+      const from = await renamedFrom(cwd, first)
+      if (!from) break
+      first.status = 'R'; first.from = from
+      rev = `${first.hash}^`; rel = from
+    }
+  } catch { /* a repository with no commits yet */ }
   const live = revisions.filter((r) => !/^0+$/.test(r.blob))
   if (live.length) {
     const sizes = (await text(cwd, ['cat-file', '--batch-check=%(objectsize)'], { input: live.map((r) => r.blob).join('\n') + '\n' })).split('\n')

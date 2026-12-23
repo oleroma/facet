@@ -51,3 +51,29 @@ it('reads files stored in Git LFS', async () => {
   const h = await git.history(join(dir, 'big.ply'))
   expect((await git.blob(h.repo.root, h.revisions[0].blob)).toString()).toBe('real content')
 })
+
+it('never mixes in the history of a similar model', async () => {
+  const body = (n: number, own = 0) => Array.from({ length: 200 }, (_, i) => `v ${i} ${i < own ? n : 0} 0\n`).join('')
+  const put = (f: string, s: string) => writeFileSync(join(dir, f), s)
+  const commit = (m: string) => { run('add', '-A'); run('commit', '-qm', m) }
+  const subjects = async (f: string) => (await git.history(join(dir, f))).revisions.map((r: any) => r.subject)
+  put('cup.obj', body(1)); commit('cup')
+  put('cup.obj', body(2, 5)); commit('cup edit')
+  // A copy that stays beside the original, then an edit to it.
+  put('mug.obj', body(2, 10)); commit('mug')
+  put('mug.obj', body(3, 12)); commit('mug edit')
+  expect(await subjects('mug.obj')).toEqual(['mug edit', 'mug'])
+  expect(await subjects('cup.obj')).toEqual(['cup edit', 'cup'])
+  // One model removed and a loosely similar one added in the same commit.
+  rmSync(join(dir, 'cup.obj')); put('jug.obj', body(9, 110)); commit('jug for cup')
+  expect(await subjects('jug.obj')).toEqual(['jug for cup'])
+  // Moved to another folder with an edit: still the same model.
+  mkdirSync(join(dir, 'moved')); renameSync(join(dir, 'mug.obj'), join(dir, 'moved', 'mug.obj')); put('moved/mug.obj', body(4, 90)); commit('move mug')
+  expect(await subjects('moved/mug.obj')).toEqual(['move mug', 'mug edit', 'mug'])
+})
+it('does not take one LFS model for another', async () => {
+  const pointer = (c: string) => `version https://git-lfs.github.com/spec/v1\noid sha256:${c.repeat(64)}\nsize 1234567\n`
+  writeFileSync(join(dir, 'p1.3mf'), pointer('a')); run('add', '-A'); run('commit', '-qm', 'p1')
+  rmSync(join(dir, 'p1.3mf')); writeFileSync(join(dir, 'p2.3mf'), pointer('b')); run('add', '-A'); run('commit', '-qm', 'p2')
+  expect((await git.history(join(dir, 'p2.3mf'))).revisions.map((r: any) => r.subject)).toEqual(['p2'])
+})
