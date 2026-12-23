@@ -11,7 +11,7 @@
 //      flat face shows as no change at all.
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
-import { EdgeMap, hash3, isFeature, shells, tableSize, type Topo } from './mesh'
+import { EdgeMap, Features, hash3, shells, tableSize, type Topo } from './mesh'
 
 export const KIND = { fresh: 0, moved: 1, topo: 2 } as const
 
@@ -434,7 +434,7 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
 
   // Edges. The border of a hole lies on the old surface, so an edge takes the size of
   // the change beside it; a flat diagonal is triangulation, and counts only if both its ends left the old surface.
-  const cos = Math.cos((28 * Math.PI) / 180)
+  const features = new Features(T)
   const edges = new F32(), edgeTo = new F32(), edgeVal = new F32()
   const near = new Float32Array(T.nV)
   const moveOf = (v: number) => {
@@ -453,7 +453,7 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
     if (st[f] === 0 && (g < 0 || st[g] === 0)) continue
     const u = T.idx[h], v = T.idx[EdgeMap.nxt(h)]
     if (exact[u] && exact[v] && (O.edges.find(map[u], map[v]) >= 0 || O.edges.find(map[v], map[u]) >= 0)) continue
-    const feat = isFeature(T, h, cos)
+    const feat = features.has(h)
     const x = faceMax[f], y = g >= 0 ? faceMax[g] : x
     let val: number
     if (feat) val = Math.max(x, y, moveOf(u), moveOf(v))

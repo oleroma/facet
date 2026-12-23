@@ -209,23 +209,185 @@ export function cornerNormals(flat: Flat, t: Topo, crease = 32): Int16Array {
   return out
 }
 
-/** Is the edge at half-edge h a visible one: a border, a non-manifold edge, or a crease? */
-export function isFeature(t: Topo, h: number, cos: number) {
-  const o = t.twin[h]
-  if (o < 0) return true
-  const f = Math.floor(h / 3) * 3, g = Math.floor(o / 3) * 3
-  return t.faceN[f] * t.faceN[g] + t.faceN[f + 1] * t.faceN[g + 1] + t.faceN[f + 2] * t.faceN[g + 2] < cos
+/**
+ * Which edges are visible ones: real borders and creases sharper than `angle` degrees.
+ *
+ * Exported and boolean-cut meshes are full of edges that look like borders or creases on paper only:
+ * slivers whose normal is rounding noise, seams whose two sides differ in the last digit, seams split
+ * at different points on each side, neighbours wound the other way, doubled faces. An edge that fails
+ * the plain test is therefore checked again by shape: if the surface carries straight on past it, it is not drawn.
+ */
+export class Features {
+  private cos: number
+  private sliver: number
+  private gap: number
+  private seams: SeamGrid | null = null
+  constructor(private t: Topo, angle = 28) {
+    this.cos = Math.cos((angle * Math.PI) / 180)
+    const far = Math.max(...t.min.map(Math.abs), ...t.max.map(Math.abs))
+    this.sliver = Math.max(t.diag * 1e-4, far * 1e-6)
+    this.gap = Math.max(t.diag * 2e-5, far * 5e-7)
+  }
+
+  has(h: number) {
+    const t = this.t, o = t.twin[h]
+    if (o >= 0) {
+      const f = Math.floor(h / 3) * 3, g = Math.floor(o / 3) * 3, N = t.faceN
+      if (N[f] * N[g] + N[f + 1] * N[g + 1] + N[f + 2] * N[g + 2] >= this.cos) return false
+      if (!this.isSliver(f / 3) && !this.isSliver(g / 3)) return true
+    }
+    return !this.carriesOn(h)
+  }
+
+  private isSliver(f: number) {
+    const { pos: p, idx, faceArea } = this.t
+    let long = 0
+    for (let k = 0; k < 3; k++) {
+      const a = idx[f * 3 + k] * 3, b = idx[f * 3 + ((k + 1) % 3)] * 3
+      long = Math.max(long, Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2]))
+    }
+    const height = long > 0 ? (2 * faceArea[f]) / long : 0
+    return height <= this.sliver && height <= long * 0.02
+  }
+
+  /** Half-edges on the other side of h, whichever way they are wound. */
+  private across(h: number): number[] {
+    const { twin, idx, edges } = this.t
+    if (twin[h] >= 0) return [twin[h]]
+    const u = idx[h], v = idx[EdgeMap.nxt(h)], out: number[] = []
+    for (let o = edges.find(v, u); o >= 0; o = edges.find(v, u, o)) out.push(o)
+    for (let o = edges.find(u, v); o >= 0; o = edges.find(u, v, o)) if (o !== h) out.push(o)
+    return out
+  }
+
+  /** Unit direction from the line through h into the first proper face behind half-edge `from`, passing over slivers. */
+  private into(h: number, from: number): [number, number, number] | null {
+    const { pos: p, idx } = this.t
+    const a = idx[h] * 3, b = idx[EdgeMap.nxt(h)] * 3
+    let ex = p[b] - p[a], ey = p[b + 1] - p[a + 1], ez = p[b + 2] - p[a + 2]
+    const el = Math.hypot(ex, ey, ez)
+    if (!el) return null
+    ex /= el; ey /= el; ez /= el
+    for (let step = 0; step < 12; step++) {
+      if (!this.isSliver(Math.floor(from / 3))) {
+        const c = idx[EdgeMap.prv(from)] * 3
+        const x = p[c] - p[a], y = p[c + 1] - p[a + 1], z = p[c + 2] - p[a + 2]
+        const d = x * ex + y * ey + z * ez
+        const px = x - ex * d, py = y - ey * d, pz = z - ez * d, l = Math.hypot(px, py, pz)
+        return l > 0 ? [px / l, py / l, pz / l] : null
+      }
+      // Leave the sliver by the longer of its other two edges.
+      const i = EdgeMap.nxt(from), j = EdgeMap.prv(from)
+      const out = this.length(i) >= this.length(j) ? i : j
+      let next = this.across(out)
+      if (!next.length) next = this.seam(out, 0.5)
+      if (!next.length) return null
+      from = next[0]
+    }
+    return null
+  }
+
+  private length(h: number) {
+    const { pos: p, idx } = this.t
+    const a = idx[h] * 3, b = idx[EdgeMap.nxt(h)] * 3
+    return Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2])
+  }
+
+  private seam(h: number, at: number) {
+    this.seams ??= new SeamGrid(this.t, this.gap)
+    return this.seams.find(h, at)
+  }
+
+  private carriesOn(h: number) {
+    if (this.length(h) <= this.gap) return true
+    const here = this.into(h, h)
+    if (!here) return false
+    const straight = (others: number[]) => {
+      let on = false
+      for (const o of others) {
+        const d = this.into(h, o)
+        if (!d) return false
+        const dot = d[0] * here[0] + d[1] * here[1] + d[2] * here[2]
+        if (dot <= -this.cos) on = true
+        else if (dot < this.cos) return false
+      }
+      return on
+    }
+    const direct = this.across(h)
+    if (direct.length) return straight(direct)
+    // No face shares both ends: look for the other side of a seam all along the edge.
+    return [0.5, 0.15, 0.85].every((at) => straight(this.seam(h, at)))
+  }
+}
+
+/** Finds border edges that run along another border edge without sharing its vertices. */
+class SeamGrid {
+  private cell: number
+  private cells = new Map<number, number[]>()
+  /** Comparisons left before giving up. Only a tangle of loose triangles gets there, and those are all borders anyway. */
+  private budget = 12_000_000
+  constructor(private t: Topo, private gap: number) {
+    const { pos: p, idx, twin } = t
+    const open: number[] = []
+    let sum = 0
+    const len = (h: number) => {
+      const a = idx[h] * 3, b = idx[EdgeMap.nxt(h)] * 3
+      return Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2])
+    }
+    for (let h = 0; h < twin.length; h++) if (twin[h] === -1) { open.push(h); sum += len(h) }
+    this.cell = Math.max(gap * 4, t.diag / 1024, sum / (open.length || 1) / 2)
+    for (const h of open) {
+      const a = idx[h] * 3, b = idx[EdgeMap.nxt(h)] * 3
+      const n = Math.ceil(len(h) / this.cell)
+      let last = NaN
+      for (let i = 0; i <= n; i++) {
+        const s = n ? i / n : 0
+        const k = this.key(this.at(p[a] + (p[b] - p[a]) * s), this.at(p[a + 1] + (p[b + 1] - p[a + 1]) * s), this.at(p[a + 2] + (p[b + 2] - p[a + 2]) * s))
+        if (k === last) continue
+        last = k
+        const list = this.cells.get(k)
+        if (list) list.push(h); else this.cells.set(k, [h])
+      }
+    }
+  }
+  private at(x: number) { return Math.floor(x / this.cell) }
+  private key(x: number, y: number, z: number) { return hash3(x, y, z) }
+
+  /** Border half-edges, other than h, that pass within the gap of the point `at` along h, in line with it. */
+  find(h: number, at: number) {
+    if (this.budget <= 0) return []
+    const { pos: p, idx } = this.t
+    const a = idx[h] * 3, b = idx[EdgeMap.nxt(h)] * 3
+    const hx = p[b] - p[a], hy = p[b + 1] - p[a + 1], hz = p[b + 2] - p[a + 2], hl = Math.hypot(hx, hy, hz)
+    const x = p[a] + hx * at, y = p[a + 1] + hy * at, z = p[a + 2] + hz * at
+    const X = this.at(x), Y = this.at(y), Z = this.at(z)
+    const out: number[] = []
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+      const list = this.cells.get(this.key(X + i, Y + j, Z + k))
+      if (!list) continue
+      this.budget -= list.length
+      for (const o of list) {
+        if (o === h || out.includes(o)) continue
+        const c = idx[o] * 3, d = idx[EdgeMap.nxt(o)] * 3
+        const ox = p[d] - p[c], oy = p[d + 1] - p[c + 1], oz = p[d + 2] - p[c + 2], ol = Math.hypot(ox, oy, oz)
+        if (!ol || Math.abs(ox * hx + oy * hy + oz * hz) < 0.98 * ol * hl) continue
+        const s = Math.max(0, Math.min(1, ((x - p[c]) * ox + (y - p[c + 1]) * oy + (z - p[c + 2]) * oz) / (ol * ol)))
+        if (Math.hypot(p[c] + ox * s - x, p[c + 1] + oy * s - y, p[c + 2] + oz * s - z) <= this.gap) out.push(o)
+      }
+    }
+    return out
+  }
 }
 
 export function featureEdges(t: Topo, angle = 28): Float32Array {
-  const cos = Math.cos((angle * Math.PI) / 180)
+  const features = new Features(t, angle)
   const out: number[] = []
   for (let h = 0; h < t.idx.length; h++) {
     const o = t.twin[h]
     if (o >= 0 && o < h) continue
     const u = t.idx[h], v = t.idx[EdgeMap.nxt(h)]
     if (o === -2 && u > v) continue
-    if (isFeature(t, h, cos)) out.push(t.pos[u * 3], t.pos[u * 3 + 1], t.pos[u * 3 + 2], t.pos[v * 3], t.pos[v * 3 + 1], t.pos[v * 3 + 2])
+    if (features.has(h)) out.push(t.pos[u * 3], t.pos[u * 3 + 1], t.pos[u * 3 + 2], t.pos[v * 3], t.pos[v * 3 + 1], t.pos[v * 3 + 2])
   }
   return new Float32Array(out)
 }

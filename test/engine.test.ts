@@ -117,3 +117,53 @@ describe('parsers', () => {
     expect(parseSTL(b).pos[0]).toBe(5)
   })
 })
+
+describe('outline edges on imperfect meshes', () => {
+  /** The side wall of a tapered tube, one quad per segment, with room to break it in different ways. */
+  const N = 100
+  const at = (i: number, z: number, r = 20 + z / 4): number[] => { const a = ((i % N) / N) * Math.PI * 2; return [r * Math.cos(a), r * Math.sin(a), z] }
+  const wall = (quad: (i: number, a: number[], b: number[], c: number[], d: number[]) => number[][]): Flat => {
+    const pos = Array.from({ length: N }, (_, i) => quad(i, at(i, 0), at(i + 1, 0), at(i + 1, 10), at(i, 10))).flat(2)
+    return { pos: new Float32Array(pos), index: Uint32Array.from({ length: pos.length / 3 }, (_, i) => i), nrm: null }
+  }
+  /** Lines running up the wall; the two rims are real borders. */
+  const upright = (f: Flat) => {
+    const e = featureEdges(topo(f)); let n = 0
+    for (let i = 0; i < e.length; i += 6) if (Math.abs(e[i + 2] - e[i + 5]) > 1e-3) n++
+    return { upright: n, rim: e.length / 6 - n }
+  }
+  const mid = (a: number[], b: number[], s: number) => a.map((x, k) => x + (b[k] - x) * s)
+
+  it('leaves a clean wall alone', () => {
+    expect(upright(wall((_, a, b, c, d) => [a, b, c, a, c, d]))).toEqual({ upright: 0, rim: 200 })
+  })
+  it('ignores slivers left by a boolean cut', () => {
+    // A needle along each seam, tilted out of the surface by about its own width.
+    const f = wall((i, a, b, c, d) => {
+      const n = at(i, 0, 20.0004); n[0] += 0.0003 * Math.sin(i); n[1] -= 0.0003 * Math.cos(i)
+      return [n, b, c, n, c, d, a, n, d]
+    })
+    expect(upright(f).upright).toBe(0)
+  })
+  it('ignores seams that differ in the last digits', () => {
+    expect(upright(wall((i, a, b, c, d) => { const s = i % 2 ? 1.00001 : 1; return [a, b, c, a, c, d].map((p) => p.map((x) => x * s)) })).upright).toBe(0)
+  })
+  it('ignores seams split at different heights on each side', () => {
+    expect(upright(wall((i, a, b, c, d) => (i % 2 ? [a, b, c, a, c, d] : [a, b, mid(b, c, 0.4), a, mid(b, c, 0.4), c, a, c, d]))).upright).toBe(0)
+  })
+  it('ignores flipped and doubled faces', () => {
+    expect(upright(wall((i, a, b, c, d) => (i % 2 ? [a, b, c, a, c, d] : [b, a, c, c, a, d]))).upright).toBe(0)
+    expect(upright(wall((_, a, b, c, d) => [a, b, c, a, c, d, a, b, c, a, c, d])).upright).toBe(0)
+  })
+  it('keeps real openings and creases', () => {
+    expect(upright(wall((i, a, b, c, d) => (i === 7 ? [] : [a, b, c, a, c, d])))).toEqual({ upright: 2, rim: 198 })
+    // A box whose faces are cut apart by a hair still shows its twelve edges.
+    const b = box(); const p = b.index.length
+    const pos = new Float32Array(p * 3)
+    for (let c = 0; c < p; c++) for (let k = 0; k < 3; k++) pos[c * 3 + k] = b.pos[b.index[c] * 3 + k] * (1 + Math.floor(c / 6) * 1e-6)
+    const e = featureEdges(topo({ pos, index: Uint32Array.from({ length: p }, (_, i) => i), nrm: null }))
+    const seen = new Set<string>()
+    for (let i = 0; i < e.length; i += 6) seen.add([0, 1, 2].map((k) => ((e[i + k] + e[i + k + 3]) / 2).toFixed(2)).join())
+    expect(seen.size).toBe(12)
+  })
+})

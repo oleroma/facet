@@ -165,7 +165,7 @@ function Rail() {
       <Tip t="Fit to view" k="F" click={() => st.viewer.frame()}><Maximize size={18} /></Tip>
       <Tip t={s.ortho ? 'Perspective' : 'Orthographic'} k="O" on={s.ortho} click={() => set({ ortho: !s.ortho })}><Box size={18} /></Tip>
       <hr />
-      <Tip t="Edges" k="E" on={s.edges} click={() => set({ edges: !s.edges })}><Spline size={18} /></Tip>
+      <Tip t="Outline edges" k="E" on={s.edges} click={() => set({ edges: !s.edges })}><Spline size={18} /></Tip>
       <Tip t="Wireframe" k="W" on={s.wire} click={() => set({ wire: !s.wire })}><Triangle size={18} /></Tip>
       <Tip t="Grid" k="G" on={s.grid} click={() => set({ grid: !s.grid })}><Grid3x3 size={18} /></Tip>
       <Tip t="Dimensions" k="B" on={s.bounds} click={() => set({ bounds: !s.bounds })}><Move3d size={18} /></Tip>
@@ -414,7 +414,7 @@ function ViewPanel() {
         <section><h3>Model</h3>
           <div class="field"><span>Colour</span><div class="swatches">{['#b4bac4', '#e8e4dc', '#d8a679', '#7fa6c9', '#8fb58d', '#5b6069'].map((c) => <button aria-label={`Colour ${c}`} aria-pressed={s.color === c} style={{ background: c }} onClick={() => set({ color: c })} />)}<input type="color" aria-label="Another colour" value={s.color} onInput={(e) => set({ color: e.currentTarget.value })} /></div></div>
           {T('flatNormals', 'Show facets', 'Shade each triangle flat instead of smoothing')}
-          {T('edges', 'Edges')}
+          {T('edges', 'Outline edges')}
           {s.edges && <Slider label="Edge width" value={s.edgeWidth} min={0.5} max={4} step={0.1} reset={1.1} show={(v) => v.toFixed(1)} on={(v) => set({ edgeWidth: v })} />}
           {T('wire', 'Wireframe')}
           {T('backfaces', 'Mark inside-out faces', 'Paint faces seen from behind, which usually means flipped normals')}
