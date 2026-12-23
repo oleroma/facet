@@ -163,6 +163,7 @@ export class Viewer {
     this.pmrem = new PMREMGenerator(this.r)
     this.controls = new Controls(overlay)
     this.controls.onChange = () => this.invalidate()
+    this.controls.view = (x, y) => this.viewAt(x, y)
     this.controls.pick = (x, y) => this.hit(x, y)?.point ?? null
     canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true })
     canvas.addEventListener('webglcontextrestored', () => { this.lost = false; this.rtKey = ''; this.fences = []; this.envs.clear(); this.pmrem = new PMREMGenerator(this.r); this.applyEnv(); this.r.shadowMap.needsUpdate = true; this.invalidate() })
@@ -674,12 +675,16 @@ export class Viewer {
     this.r.render(this.quadScene, this.quadCam)
   }
 
+  /** Side by side is one above the other where the picture is taller than wide. */
+  get stacked() { const el = this.canvas.parentElement!; return el.clientHeight > el.clientWidth }
+
   private views(): { rect: [number, number, number, number]; full: [number, number, number, number]; which: 'one' | 'old' | 'new' | 'mix' }[] {
     const F: [number, number, number, number] = [0, 0, 1, 1]
     const s = this.settings
     if (!this.sides) return [{ rect: F, full: F, which: 'one' }]
     if (this.holdOld) return [{ rect: F, full: F, which: 'old' }]
     if (s.mode === 'swipe') return [{ rect: [0, 0, this.split, 1], full: F, which: 'old' }, { rect: [this.split, 0, 1 - this.split, 1], full: F, which: 'new' }]
+    if (s.mode === 'side' && this.stacked) return [{ rect: [0, 0.5, 1, 0.5], full: [0, 0.5, 1, 0.5], which: 'old' }, { rect: [0, 0, 1, 0.5], full: [0, 0, 1, 0.5], which: 'new' }]
     if (s.mode === 'side') return [{ rect: [0, 0, 0.5, 1], full: [0, 0, 0.5, 1], which: 'old' }, { rect: [0.5, 0, 0.5, 1], full: [0.5, 0, 0.5, 1], which: 'new' }]
     if (s.mode === 'blink') return [{ rect: F, full: F, which: this.blinkOld ? 'old' : 'new' }]
     return [{ rect: F, full: F, which: 'mix' }]
@@ -729,21 +734,21 @@ export class Viewer {
       const cams: { cam: Camera; full: number[]; rect: number[] }[] = []
       for (const v of this.views()) {
         this.compose(v.which, layer)
-        const vw = Math.round(v.full[2] * W), vh = H, vx = Math.round(v.full[0] * W)
+        const vw = Math.round(v.full[2] * W), vh = Math.round(v.full[3] * H), vx = Math.round(v.full[0] * W), vy = Math.round(v.full[1] * H)
         this.controls.update(vw / vh)
         const cam = this.controls.camera.clone() as any
         cam.setViewOffset(vw, vh, jx, jy, vw, vh)
         cam.updateProjectionMatrix(); cam.updateMatrixWorld()
         this.u.uRes.value.set(vw, vh)
-        const x0 = Math.round(v.rect[0] * W), x1 = Math.round((v.rect[0] + v.rect[2]) * W)
+        const x0 = Math.round(v.rect[0] * W), x1 = Math.round((v.rect[0] + v.rect[2]) * W), y0 = Math.round(v.rect[1] * H), y1 = Math.round((v.rect[1] + v.rect[3]) * H)
         if (x1 <= x0) continue
-        rt.viewport.set(vx, 0, vw, vh)
-        rt.scissor.set(x0, 0, x1 - x0, H); rt.scissorTest = true
+        rt.viewport.set(vx, vy, vw, vh)
+        rt.scissor.set(x0, y0, x1 - x0, y1 - y0); rt.scissorTest = true
         r.setRenderTarget(rt)
         r.render(this.scene, cam)
         // The second view shows other objects, so it needs its own shadows.
         if (this.sides && this.key.castShadow) r.shadowMap.needsUpdate = this.views().length > 1 || layers.length > 1
-        cams.push({ cam, full: [vx / W, 0, vw / W, 1], rect: [x0, 0, x1 - x0, H] })
+        cams.push({ cam, full: [vx / W, vy / H, vw / W, vh / H], rect: [x0, y0, x1 - x0, y1 - y0] })
       }
       rt.scissorTest = false
       rt.viewport.set(0, 0, W, H)
@@ -924,11 +929,14 @@ export class Viewer {
     }
   }
 
+  /** How much wider or narrower one of the two halves is than the whole picture. */
+  private get halfAspect() { return this.stacked ? 2 : 0.5 }
+
   // ---- Camera and picking --------------------------------------------------
 
   frame(instant = false, dir?: { az: number; el: number }) {
     const el = this.canvas.parentElement!
-    const aspect = ((el.clientWidth || 1) / (el.clientHeight || 1)) * (this.sides && this.settings?.mode === 'side' ? 0.5 : 1)
+    const aspect = ((el.clientWidth || 1) / (el.clientHeight || 1)) * (this.sides && this.settings?.mode === 'side' ? this.halfAspect : 1)
     this.controls.go({ target: this.center, dist: this.controls.fitDist(this.radius, aspect), ...(dir ?? {}), ...(instant && !dir ? HOME : {}) }, instant)
   }
 
@@ -937,7 +945,7 @@ export class Viewer {
     const c = new Vector3(...reg.center).applyMatrix4(this.root.matrixWorld)
     const out = new Vector3(...reg.peak).applyMatrix4(this.root.matrixWorld).sub(this.center)
     const el = this.canvas.parentElement!
-    const aspect = ((el.clientWidth || 1) / (el.clientHeight || 1)) * (this.settings.mode === 'side' ? 0.5 : 1)
+    const aspect = ((el.clientWidth || 1) / (el.clientHeight || 1)) * (this.settings.mode === 'side' ? this.halfAspect : 1)
     const d = this.controls.fitDist(Math.max(reg.radius * 1.9, this.radius * 0.035), aspect)
     const g: any = { target: c, dist: Math.min(d, this.controls.fitDist(this.radius, aspect)) }
     if (out.length() > this.radius * 0.08) {
@@ -955,21 +963,29 @@ export class Viewer {
     return { x: (v.x * 0.5 + 0.5) * el.clientWidth, y: (0.5 - v.y * 0.5) * el.clientHeight, front: v.z < 1 && v.z > -1 }
   }
 
+  /** The part of the screen that shows the picture under a point: all of it, or one half when side by side. */
+  private viewAt(x: number, y: number) {
+    const r = this.canvas.getBoundingClientRect()
+    if (!this.sides || this.holdOld || this.settings.mode !== 'side') return { left: r.left, top: r.top, width: r.width, height: r.height, first: false }
+    const width = this.stacked ? r.width : r.width / 2, height = this.stacked ? r.height / 2 : r.height
+    const first = this.stacked ? y < r.top + height : x < r.left + width
+    return { left: first || this.stacked ? r.left : r.left + width, top: first || !this.stacked ? r.top : r.top + height, width, height, first }
+  }
+
   private ray = new Raycaster()
   hit(cx: number, cy: number): { point: Vector3; local: Vector3; face: number; model: Model; distance: number } | null {
-    const r = this.canvas.getBoundingClientRect()
-    let x = (cx - r.left) / r.width, y = (cy - r.top) / r.height
+    const r = this.canvas.getBoundingClientRect(), v = this.viewAt(cx, cy)
+    const x = (cx - v.left) / v.width, y = (cy - v.top) / v.height
     if (!this.b) return null
-    let model = this.b.model, aspect = r.width / r.height
+    let model = this.b.model
     const s = this.settings
     if (this.sides && this.a) {
-      if (s.mode === 'side') { aspect /= 2; if (x < 0.5) { model = this.a.model; x *= 2 } else x = (x - 0.5) * 2 }
-      else if (s.mode === 'swipe' && x < this.split) model = this.a.model
+      if (s.mode === 'side' ? v.first : s.mode === 'swipe' && x < this.split) model = this.a.model
       if (this.holdOld || (s.mode === 'blink' && this.blinkOld)) model = this.a.model
     }
     const bvh = model.bvh
     if (!bvh) return null
-    this.controls.update(aspect)
+    this.controls.update(v.width / v.height)
     this.ray.setFromCamera(new Vector2(x * 2 - 1, 1 - y * 2), this.controls.camera)
     this.controls.update(r.width / r.height)
     const inv = this.root.matrixWorld.clone().invert()

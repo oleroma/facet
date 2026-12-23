@@ -4,6 +4,7 @@ plugins {
 }
 
 // Everything built goes in the repo's build/ folder, like the Windows app's files.
+layout.buildDirectory = rootDir.resolve("../build/android")
 subprojects {
     layout.buildDirectory = rootDir.resolve("../build/android/$name")
 }

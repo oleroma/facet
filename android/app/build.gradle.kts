@@ -15,8 +15,8 @@ android {
         // Android 16 has the Java 17 library that JGit needs.
         minSdk = 36
         targetSdk = 36
-        // The pipeline sets BUILD_NUMBER; builds made by hand are 1.
-        val build = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1
+        // The pipeline sets BUILD_NUMBER, 0 when it only fills the caches; Android's codes start at 1.
+        val build = (System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1).coerceAtLeast(1)
         versionCode = build
         versionName = "0.1.$build"
     }
@@ -74,7 +74,8 @@ val checkPage by tasks.registering {
         if (!index.exists()) throw GradleException("The page is missing: run \"npm run build\" in the repository first.")
     }
 }
-tasks.named("preBuild") { dependsOn(checkPage) }
+// Only what packs the page needs it, so the unit tests and lint run without it.
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach { dependsOn(checkPage) }
 
 dependencies {
     implementation("org.eclipse.jgit:org.eclipse.jgit:7.8.1.202611041320-r")

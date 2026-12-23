@@ -2,10 +2,15 @@
 # Installs the built Facet for the user by running its installer silently, which also registers the
 # file types. Never starts, stops or restarts Facet: the installer
 # force-closes every running Facet, so when one is running the build isn't installed.
-# Usage: install <version>-<commit> <path to Facet-Setup-<version>.exe>
+# Usage: install <version>-<commit> <build file>... (an APK among them is left to agent-install)
 set -euo pipefail
 build_id="$1"
-setup="$2"
+shift
+setup=""
+for file in "$@"; do
+  case "$file" in *.exe) setup="$file" ;; esac
+done
+[ -n "$setup" ] || exit 0
 [ "${OS:-}" = Windows_NT ] || { echo "note: Not installed: not on Windows."; exit 0; }
 
 # Any running Facet counts, wherever it runs from, because the installer closes them all by name.

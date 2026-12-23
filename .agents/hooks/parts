@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The parts a build makes: the Windows installer and the Android APK.
+echo exe
+echo apk

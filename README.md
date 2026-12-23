@@ -1,14 +1,22 @@
 # Facet
 
-A fast 3D model viewer for Windows. If the open file is in a git repository, its history shows beside it, and any two versions can be compared visually: green is material added, red is material removed, amber is vertices that moved.
+A fast 3D model viewer for Windows and Android. If the open file is in a git repository, its history shows beside it, and any two versions can be compared visually: green is material added, red is material removed, amber is vertices that moved.
 
-Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. The app shells out to the `git` on your PC, so Git for Windows must be installed for the history; Git LFS files work too.
+Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS files work too. On Windows the history needs Git for Windows; the Android app reads repositories itself, needs Android 16, and needs access to all files to see the repository around a model.
 
 ## Using it
 
 - Open a file with the Open button, by dropping it on the window, or by making Facet the default viewer (View settings, App).
 - Pick a version in the history to compare it with the current file, "What this commit changed" to see one commit, or "Compare with" for any other file. Dropping a file with Ctrl held compares it too.
 - Seven ways to compare: Changes, Heatmap, Overlay, Swipe, Side by side, Morph and Blink.
+- On Android, also open or share a model to Facet from another app. A copy handed over by another app has no history; opening the file with Facet's own Open button has.
+- On a touch screen: one finger turns, two fingers move and zoom, a tap while comparing shows the distance there, and Back closes what is open.
+
+### GitHub
+
+The GitHub button opens models straight from your repositories, without a clone: with their history, from any branch, or as a comparison of what a pull request changes. A pasted link to a model, a repository or a pull request works too. Versions of a cloned model link to their commit.
+
+Sign in with a [token](https://github.com/settings/personal-access-tokens), or on Windows with the sign-in git already has. Facet only reads from GitHub. The token is kept encrypted on the device and never reaches the page.
 
 | Key | Does | Key | Does |
 | --- | --- | --- | --- |
@@ -30,22 +38,24 @@ They are in the View panel (V) and are kept between sessions, except those that 
 - **Model:** colour, smooth shading, outline edges, wireframe, marking inside-out faces.
 - **Camera and backdrop:** field of view, orthographic, inertia, grid, backdrop, up axis.
 - **Differences:** colours (Git, colour-blind, neon), which markers to show, and whether new triangles on an unchanged curve count as changes.
-- **App:** make Facet the default viewer, and stay ready in the background so files open at once.
+- **App:** make Facet the default viewer, and stay ready in the background so files open at once (Windows only; Android does this itself).
 
 ## Building
 
-Needs Node.js 22 or newer.
+Needs Node.js 22 or newer, and for the Android app JDK 17 and the Android SDK (platform 36).
 
 | Command | Does |
 | --- | --- |
 | `npm install` | Installs the packages |
 | `npm start` | Builds the page and runs the app |
-| `npm test` | Runs the mesh, diff, parser and git tests |
+| `npm test` | Runs the mesh, diff, parser, touch, GitHub and git tests |
 | `npm run typecheck` | Checks the types |
 | `npm run dist` | Makes the installer in `build/release/` (on Linux this needs `wine`) |
+| `npm run build`, then `./gradlew assembleDebug` in `android/` | Makes the APK in `build/android/app/outputs/apk/debug/` |
+| `./gradlew testDebugUnitTest` in `android/` | Runs the Android app's tests |
 | `node scripts/sample-repo.mjs build/sample` | Writes a sample repository to try the app on |
 
-Everything built goes in `build/`, which git ignores. The shared pipeline builds the same way with the hooks in `.agents/hooks/`, and numbers its versions `0.1.<build number>`. The installer isn't code signed, so Windows may warn about it.
+Everything built goes in `build/`, which git ignores. The shared pipeline builds the same way with the hooks in `.agents/hooks/`, and numbers its versions `0.1.<build number>`. The installer isn't code signed, so Windows may warn about it. The APK is signed with the key in `~/.android-keys/facet.env`, or in CI with the one in the repository's secrets; without one, a build made by hand gets Android's debug key.
 
 ## Map of the code
 
@@ -53,12 +63,16 @@ Everything built goes in `build/`, which git ignores. The shared pipeline builds
 | --- | --- |
 | `electron/main.cjs` | Main process: windows, tray, file access, what the page may read |
 | `electron/git.cjs` | Git: history of a file across renames, old versions, LFS, watching the file |
+| `electron/github.cjs` | GitHub on Windows: keeps the token and sends the page's requests |
 | `electron/preload.cjs`, `src/host.ts` | The bridge between the page and the main process |
+| `src/host-android.ts` | The same bridge on Android |
+| `android/app/src/main/java/dev/facet/viewer/` | The Android app around the page: `MainActivity.kt` (the web view, opening and sharing), `Bridge.kt` (what the page may call), `Storage.kt` (files), `GitHistory.kt` and `Lfs.kt` (history), `GitHub.kt` (the token and requests) |
+| `src/github.ts` | GitHub addresses, repositories, history, versions and pull requests; the list of file formats |
 | `src/store.ts` | App state and actions: opening, comparing, thumbnails, saved settings |
 | `src/engine/` | `parse.ts` (STL, OBJ) and `load.ts` (every format), `mesh.ts` (topology, normals, outline edges), `diff.ts` (the diff itself), `pool.ts` (calls to the worker), `shapes.ts` (shapes for the tests) |
 | `src/workers/worker.ts` | Runs loading and diffing off the main thread |
 | `src/view/` | `viewer.ts` (rendering), `shaders.ts`, `controls.ts` (camera) |
-| `src/ui/` | Interface: `app.tsx` (panels and keys), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
+| `src/ui/` | Interface: `app.tsx` (panels and keys), `github.tsx` (the GitHub window), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
 | `packaging/` | Icons and the installer script, used by `electron-builder.yml` |
 | `scripts/` | The sample repository, and package installation for the hooks |
-| `test/` | Tests: `engine.test.ts` and `git.test.ts` |
+| `test/` | Tests of the page and the Windows app; the Android app's are in `android/app/src/test/` |

@@ -1,8 +1,10 @@
+import { androidHost } from './host-android'
+
 export interface Revision {
   hash: string; author: string; date: string; subject: string; body: string; refs: string[]
   blob: string; status: string; path: string; from: string | null; size: number
 }
-export interface Repo { ok: boolean; reason?: 'no-git' | 'no-repo' | 'unsafe'; detail?: string; root: string; rel: string; branch: string; tracked?: boolean }
+export interface Repo { ok: boolean; reason?: 'no-git' | 'no-repo' | 'unsafe' | 'no-access' | 'copy'; detail?: string; root: string; rel: string; branch: string; tracked?: boolean; /** The repository's page on GitHub. */ web?: string | null }
 export interface History { repo: Repo; revisions: Revision[]; dirty: boolean; truncated?: boolean }
 
 export interface Host {
@@ -21,14 +23,35 @@ export interface Host {
   saveImage(name: string, data: Uint8Array): Promise<string | null>
   copyImage(data: Uint8Array): Promise<void>
   reveal(file: string): Promise<void>
-  makeDefault(): Promise<void>
+  makeDefault(file: string): Promise<void>
   settings(): Promise<{ keepWarm: boolean }>
   setSettings(s: { keepWarm: boolean }): Promise<void>
   newWindow(file?: string): Promise<void>
   titleBar(dark: boolean): Promise<void>
   fullscreen(): Promise<void>
   pathOf(f: File): string
+  /** Opens a page of github.com in the browser. */
+  openUrl(url: string): Promise<void>
+  /** Reads a path of GitHub's API, or sends it a GraphQL query. The token stays on the other side. */
+  github(path: string, accept?: string | null, query?: string | null): Promise<Uint8Array>
+  githubSignedIn(): Promise<boolean>
+  /** Without a token, uses the GitHub sign-in that git has on this computer. */
+  githubSignIn(token?: string): Promise<void>
+  githubSignOut(): Promise<void>
+  /** A file that the repository `name` ("owner/name") keeps in Git LFS. */
+  githubLfs(name: string, oid: string, size: number): Promise<Uint8Array>
+  /** Only on Android. */
+  phone?: Phone
   onFile(cb: (file: string) => void): () => void
   onChanged(cb: (file: string) => void): () => void
 }
-export const host = (window as any).facet as Host
+/** What only a phone has. */
+export interface Phone {
+  /** Opens the setting that lets Facet read the folders around a model. */
+  askFileAccess(): Promise<void>
+  /** Says whether the page has something open that the Back gesture should close. */
+  handlesBack(wanted: boolean): Promise<void>
+  onBack(cb: () => void): () => void
+  onError(cb: (text: string) => void): () => void
+}
+export const host: Host = (window as any).facet ?? androidHost()
