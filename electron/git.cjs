@@ -3,6 +3,7 @@
 const { execFile, spawn } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
+const os = require('node:os')
 
 const ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
 // Opening a model must never run programs that a repository's config names.
@@ -22,11 +23,11 @@ function gitPath() {
   throw Object.assign(new Error('Git was not found'), { code: 'ENOENT' })
 }
 
-function git(cwd, args, { input, maxBuffer = 1024 * 1024 * 1024 } = {}) {
+function git(cwd, args, { input, env = ENV, maxBuffer = 1024 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
     // A missing git throws here, which rejects the promise.
     const p = execFile(gitPath(), [...SAFE, ...args],
-      { cwd, env: ENV, encoding: 'buffer', maxBuffer, windowsHide: true },
+      { cwd, env, encoding: 'buffer', maxBuffer, windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
           const e = new Error(stderr?.toString().trim() || err.message)
@@ -55,6 +56,24 @@ async function info(file) {
     if (/dubious ownership/.test(e.message)) return { ok: false, reason: 'unsafe', detail: e.message }
     return { ok: false, reason: 'no-repo' }
   }
+}
+
+/** The repository's page on GitHub, if that is where it comes from. */
+async function webPage(root) {
+  try {
+    const m = GITHUB.exec((await text(root, ['remote', 'get-url', 'origin'])).trim())
+    return m && `https://github.com/${m[1]}/${m[2]}`
+  } catch { return null }
+}
+const GITHUB = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/
+
+/** The GitHub token that git itself uses, or null. Never opens a sign-in window. */
+async function githubToken() {
+  const quiet = { ...ENV, GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '' }
+  try {
+    const out = (await git(os.homedir(), ['-c', 'core.askPass=', 'credential', 'fill'], { input: 'protocol=https\nhost=github.com\n\n', env: quiet })).toString('utf8')
+    return /^password=(.+)$/m.exec(out)?.[1].trim() ?? null
+  } catch { return null }
 }
 
 const RAW = ['--raw', '--no-abbrev', '-z', '--no-ext-diff', '--no-textconv']
@@ -117,6 +136,7 @@ async function history(file, { limit = 300 } = {}) {
   const repo = await info(file)
   if (!repo.ok) return { repo, revisions: [], dirty: false }
   const cwd = repo.root
+  const web = webPage(cwd)
   const revisions = []
   try {
     let rev = 'HEAD', rel = repo.rel
@@ -142,7 +162,7 @@ async function history(file, { limit = 300 } = {}) {
     tracked = !/^(\?\?|!!)/.test(st)
     dirty = tracked && st.length > 0
   } catch { /* leave clean */ }
-  return { repo: { ...repo, tracked }, revisions: live, dirty, truncated: revisions.length >= limit }
+  return { repo: { ...repo, tracked, web: await web }, revisions: live, dirty, truncated: revisions.length >= limit }
 }
 
 const LFS = Buffer.from('version https://git-lfs.github.com/spec/')
@@ -201,4 +221,4 @@ function watch(file, cb) {
   return () => { clearTimeout(timer); w?.close() }
 }
 
-module.exports = { info, history, blob, sibling, watch }
+module.exports = { info, history, blob, sibling, watch, githubToken }

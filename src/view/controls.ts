@@ -1,6 +1,9 @@
 import { OrthographicCamera, PerspectiveCamera, Quaternion, Vector3 } from 'three'
 
-/** Turntable camera: orbit, pan, and zoom towards the cursor. Y is up in the world. */
+/** A press that travels less than this, in pixels, is a click. Fingers are less steady than a mouse. */
+const CLICK_TRAVEL = 4, TAP_TRAVEL = 10
+
+/** Turntable camera: orbit, pan, and zoom towards the cursor or between two fingers. Y is up in the world. */
 export class Controls {
   persp = new PerspectiveCamera(35, 1, 0.01, 1000)
   ortho = new OrthographicCamera(-1, 1, 1, -1, 0.01, 1000)
@@ -16,6 +19,8 @@ export class Controls {
   onChange: (moving: boolean) => void = () => {}
   /** Finds the surface point under a screen position, so zoom and pivot follow the model. */
   pick: (x: number, y: number) => Vector3 | null = () => null
+  /** The part of the screen that shows the picture under a point. */
+  view: (x: number, y: number) => { left: number; top: number; width: number; height: number } = () => this.dom.getBoundingClientRect()
   onClick: (e: PointerEvent) => void = () => {}
   enabled = true
   /** Keep turning for a moment after the button is released. */
@@ -27,21 +32,47 @@ export class Controls {
   private vel = { az: 0, el: 0 }
   private down: { x: number; y: number; b: number; sx: number; sy: number; moved: boolean; t: number } | null = null
 
+  /** Where each finger is. Two of them move and zoom the view together. */
+  private fingers = new Map<number, { x: number; y: number }>()
+  private pinch: { x: number; y: number; gap: number } | null = null
+
+  private readPinch() {
+    const [a, b] = [...this.fingers.values()]
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, gap: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) }
+  }
+
+  /** Follows two fingers: the point between them stays under them, and their distance sets the zoom. */
+  private movePinch() {
+    const was = this.pinch!, now = this.readPinch()
+    this.pan(now.x - was.x, now.y - was.y)
+    this.zoomAt(now.x, now.y, was.gap / now.gap)
+    this.pinch = now
+    this.touched = performance.now()
+    this.onChange(true)
+  }
+
   constructor(public dom: HTMLElement) {
     dom.addEventListener('pointerdown', (e) => {
       if (!this.enabled) return
       if (e.target !== dom) return
       dom.setPointerCapture(e.pointerId)
       this.goal = null; this.vel.az = this.vel.el = 0; this.touched = performance.now()
+      if (e.pointerType === 'touch') {
+        this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+        if (this.fingers.size > 1) { this.down = null; this.pinch = this.readPinch(); return }
+      }
       this.down = { x: e.clientX, y: e.clientY, b: e.button, sx: e.clientX, sy: e.clientY, moved: false, t: performance.now() }
     })
     dom.addEventListener('pointermove', (e) => {
+      const finger = this.fingers.get(e.pointerId)
+      if (finger) { finger.x = e.clientX; finger.y = e.clientY }
+      if (this.pinch) { if (finger) this.movePinch(); return }
       const d = this.down
       if (!d) return
       const dx = e.clientX - d.x, dy = e.clientY - d.y
       if (!dx && !dy) return
       // The view follows from the first pixel; a press that travels less than this still counts as a click.
-      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) >= 4) d.moved = true
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) >= (finger ? TAP_TRAVEL : CLICK_TRAVEL)) d.moved = true
       d.x = e.clientX; d.y = e.clientY
       const now = performance.now(), dt = Math.max(1, now - d.t) / 1000
       this.touched = now
@@ -57,7 +88,19 @@ export class Controls {
       d.t = now
       this.onChange(true)
     })
+    /** Lifting one of two fingers goes on turning with the other, and never counts as a tap. */
+    const lift = (e: PointerEvent) => {
+      this.fingers.delete(e.pointerId)
+      if (!this.pinch) return false
+      this.pinch = this.fingers.size > 1 ? this.readPinch() : null
+      const [last] = this.fingers.values()
+      this.down = !this.pinch && last ? { x: last.x, y: last.y, b: 0, sx: last.x, sy: last.y, moved: true, t: performance.now() } : null
+      this.vel.az = this.vel.el = 0
+      this.onChange(true)
+      return true
+    }
     const up = (e: PointerEvent) => {
+      if (lift(e)) return
       const d = this.down
       this.down = null
       if (!d) return
@@ -66,7 +109,9 @@ export class Controls {
       this.onChange(true)
     }
     dom.addEventListener('pointerup', up)
-    dom.addEventListener('pointercancel', () => { this.down = null; this.vel.az = this.vel.el = 0 })
+    dom.addEventListener('pointercancel', (e) => {
+      if (lift(e)) return
+      this.down = null; this.vel.az = this.vel.el = 0 })
     dom.addEventListener('contextmenu', (e) => e.preventDefault())
     dom.addEventListener('wheel', (e) => {
       if (!this.enabled) return
@@ -84,12 +129,15 @@ export class Controls {
   }
 
   get camera() { return this.isOrtho ? this.ortho : this.persp }
-  get dragging() { return !!this.down?.moved }
+  get dragging() { return !!this.down?.moved || !!this.pinch }
   /** Is a button held, or did the view move a moment ago? */
-  get busy() { return !!this.down || !!this.goal || performance.now() - this.touched < 400 }
+  get busy() { return !!this.down || !!this.pinch || !!this.goal || performance.now() - this.touched < 400 }
+
+  /** Both halves of a split view are the same height, so any point tells. */
+  private viewHeight() { const r = this.dom.getBoundingClientRect(); return this.view(r.left, r.top).height }
 
   private pan(dx: number, dy: number) {
-    const s = (2 * this.dist * Math.tan((this.fov * Math.PI) / 360)) / this.dom.clientHeight
+    const s = (2 * this.dist * Math.tan((this.fov * Math.PI) / 360)) / this.viewHeight()
     const { right, up } = this.basis()
     this.target.addScaledVector(right, -dx * s).addScaledVector(up, dy * s)
   }
@@ -98,7 +146,7 @@ export class Controls {
     const min = this.radius * 1e-4, max = this.radius * 60
     const d = Math.max(min, Math.min(max, this.dist * k))
     k = d / this.dist
-    const r = this.dom.getBoundingClientRect()
+    const r = this.view(x, y)
     const s = (2 * this.dist * Math.tan((this.fov * Math.PI) / 360)) / r.height
     const { right, up } = this.basis()
     const ox = (x - r.left - r.width / 2) * s, oy = -(y - r.top - r.height / 2) * s

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Full checks, run once per feature before the merge by agent-check: the type check, which vite
-# leaves out of builds. The quick tests already ran in the builds, so they aren't repeated.
+# leaves out of builds, and Android's lint. The quick tests already ran in the builds, so they
+# aren't repeated.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 bash scripts/ensure-deps.sh
 npm run typecheck
+cd android
+./gradlew lintDebug

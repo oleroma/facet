@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Quick tests, run by every branch build (PC and fallback) before building: the mesh, diff, parser
-# and git tests. They open no window and take about 10 seconds.
+# Quick tests, run by every branch build (PC and fallback) before building: the mesh, diff, parser,
+# touch, GitHub and git tests, and the Android app's own. They open no window and need no phone.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 bash scripts/ensure-deps.sh
 npm test
+cd android
+./gradlew testDebugUnitTest

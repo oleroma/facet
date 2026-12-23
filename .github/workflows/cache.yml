@@ -1,9 +1,9 @@
 name: Main cache
 
-# Keeps main's npm and Electron downloads cached, so the fallback build (fallback.yml) on a new branch starts
+# Keeps main's npm, Electron and Gradle downloads cached, so the fallback build (fallback.yml) on a new branch starts
 # from it: GitHub lets a branch read only its own caches and main's. Runs after each push to
-# main, with the same cache setup as fallback.yml, and builds only when package-lock.json changed,
-# because electron-builder downloads its tools while building. It runs no tests or checks, sets no
+# main, with the same cache setup as fallback.yml. It builds the installer only when package-lock.json
+# changed, because electron-builder downloads its tools while building, and the Android app every time. It runs no tests or checks, sets no
 # status, publishes nothing, and nothing waits for it.
 # The one exception: agent-build ci waits up to 30 minutes for a running one. Every job has a timeout-minutes.
 on:
@@ -40,7 +40,29 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: node-${{ hashFiles('package-lock.json') }}
           restore-keys: node-
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          cache-provider: basic
+      # Gradle's build cache, saved by every run so the next build reuses the newest outputs. The
+      # basic cache above is keyed by the build files, so its build cache goes stale.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-${{ github.run_id }}
+          restore-keys: gradle-build-cache-
       - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         env:
           BUILD_NUMBER: 0 # only fills the caches, so it claims no number
         run: bash .agents/hooks/build
+      # What the quick-test and build hooks compile, without running the tests.
+      - run: |
+          bash scripts/ensure-deps.sh
+          npm run build
+          cd android && ./gradlew assembleDebug compileDebugUnitTestKotlin

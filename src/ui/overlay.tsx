@@ -4,6 +4,7 @@ import { signal } from '@preact/signals'
 import { Vector3 } from 'three'
 import * as st from '../store'
 import { num } from './bits'
+import { besidePointer } from './place'
 import type { Region } from '../engine/diff'
 
 const KIND = { added: 'Added', removed: 'Removed', reshaped: 'Reshaped' }
@@ -12,6 +13,9 @@ export const kindName = (r: Region) => KIND[r.kind]
 export const points = signal<Vector3[]>([])
 const splitPos = signal(0.5)
 const hover = signal<{ x: number; y: number; text: string; tone: string } | null>(null)
+
+/** How near a corner a click must be to measure from it, in pixels. */
+const MOUSE_SNAP = 12, TOUCH_SNAP = 28
 
 export function Overlay() {
   const box = useRef<HTMLDivElement>(null)
@@ -31,7 +35,10 @@ export function Overlay() {
     const place = () => {
       const list = st.regs.peek(), side = st.settings.peek().mode === 'side'
       const W = v.canvas.clientWidth, H = v.canvas.clientHeight
-      if (side) v.controls.update(W / 2 / H)
+      const stacked = side && v.stacked
+      /** The new version has the right half, or the lower one. */
+      const half = (p: { x: number; y: number }) => { if (!side) return; if (stacked) p.y = (H + p.y) / 2; else p.x = (W + p.x) / 2 }
+      if (side) v.controls.update(stacked ? W / (H / 2) : W / 2 / H)
       const { right } = v.controls.basis()
       const used: { x: number; y: number }[] = []
       for (let i = 0; i < pins.current.length; i++) {
@@ -40,11 +47,11 @@ export function Overlay() {
         at.set(...r.center).applyMatrix4(v.root.matrixWorld)
         const p = v.project(at)
         const q = v.project(edge.copy(at).addScaledVector(right, r.radius))
-        if (side) { p.x = W / 2 + p.x / 2; q.x = W / 2 + q.x / 2 }
+        half(p); half(q)
         const size = Math.max(26, Math.min(420, Math.hypot(q.x - p.x, q.y - p.y) * 2 + 14))
         // A big place gets its number at the largest change; a small one gets a ring around it.
         const wide = size > 60 && i !== st.picked.peek()
-        if (wide) { const k = v.project(edge.set(...r.peak).applyMatrix4(v.root.matrixWorld)); p.x = side ? W / 2 + k.x / 2 : k.x; p.y = k.y }
+        if (wide) { const k = v.project(edge.set(...r.peak).applyMatrix4(v.root.matrixWorld)); half(k); p.x = k.x; p.y = k.y }
         const up = wide ? 28 : size
         const out = !p.front || p.x < -20 || p.y < -20 || p.x > W + 20 || p.y > H + 20
         el.style.transform = `translate(${p.x}px,${p.y}px)`
@@ -100,26 +107,28 @@ export function Overlay() {
     // The stage under this layer gets the pointer; this layer only holds labels.
     const el = box.current!, v = st.viewer, stage = v.controls.dom
     let busy = false
+    /** Says how far the surface at this place is from the other version. */
+    const tell = (x: number, y: number) => {
+      const h = v.hit(x, y), d = h && st.tool.peek() === 'none' ? st.measureAt(h.local, h.model) : null
+      if (!h || d === null) { hover.value = null; return }
+      const r = el.getBoundingClientRect()
+      const onNew = h.model.key === st.model.peek()?.key, tol = st.settings.peek().tol
+      const same = Math.abs(d) <= tol, grow = onNew ? d > 0 : d < 0
+      const side = d > 0 ? 'outside' : 'inside'
+      hover.value = { x: x - r.left, y: y - r.top, text: same ? 'Unchanged' : `${num(Math.abs(d))} ${side} the ${onNew ? 'old' : 'new'} surface`, tone: same ? '' : grow ? 'add' : 'del' }
+    }
     const move = (e: PointerEvent) => {
+      // A finger has no place to rest above the glass: a tap asks instead, and turning the view ends it.
+      if (e.pointerType === 'touch') { if (v.controls.dragging) hover.value = null; return }
       if (busy || v.controls.dragging || e.buttons) { hover.value = null; return }
       if (!st.comparing.peek() && st.tool.peek() === 'none') { hover.value = null; return }
       busy = true
-      requestAnimationFrame(() => {
-        busy = false
-        const h = v.hit(e.clientX, e.clientY)
-        if (!h) { hover.value = null; return }
-        const r = el.getBoundingClientRect()
-        const d = st.tool.peek() === 'none' ? st.measureAt(h.local, h.model) : null
-        if (d === null) { hover.value = null; return }
-        const onNew = h.model.key === st.model.peek()?.key, tol = st.settings.peek().tol
-        const same = Math.abs(d) <= tol, grow = onNew ? d > 0 : d < 0
-        hover.value = { x: e.clientX - r.left, y: e.clientY - r.top, text: same ? 'Unchanged' : `${num(Math.abs(d))} ${onNew ? (d > 0 ? 'outside the old surface' : 'inside the old surface') : d > 0 ? 'outside the new surface' : 'inside the new surface'}`, tone: same ? '' : grow ? 'add' : 'del' }
-      })
+      requestAnimationFrame(() => { busy = false; tell(e.clientX, e.clientY) })
     }
-    const leave = () => { hover.value = null }
+    const leave = (e: PointerEvent) => { if (e.pointerType !== 'touch') hover.value = null }
     stage.addEventListener('pointermove', move); stage.addEventListener('pointerleave', leave)
     v.controls.onClick = (e) => {
-      if (st.tool.peek() !== 'measure') return
+      if (st.tool.peek() !== 'measure') { if (e.pointerType === 'touch' && st.comparing.peek()) tell(e.clientX, e.clientY); return }
       const h = v.hit(e.clientX, e.clientY)
       if (!h) return
       let p = h.point
@@ -127,7 +136,7 @@ export function Overlay() {
       const t = h.model.topo
       const r = v.canvas.getBoundingClientRect()
       if (t && !e.altKey) {
-        let best = 12
+        let best = e.pointerType === 'touch' ? TOUCH_SNAP : MOUSE_SNAP
         for (let k = 0; k < 3; k++) {
           const c = t.idx[h.face * 3 + k] * 3
           const w = new Vector3(t.pos[c], t.pos[c + 1], t.pos[c + 2]).applyMatrix4(v.root.matrixWorld), q = v.project(w)
@@ -171,9 +180,9 @@ export function Overlay() {
       {cmp && s.mode === 'swipe' && !st.holdOld.value && <>
         <div class="swipe" style={{ left: `${splitPos.value * 100}%` }} {...live}><i /></div>
         <span class="sidetag old" style={{ right: `calc(${100 - splitPos.value * 100}% + 14px)` }}>Old</span><span class="sidetag new" style={{ left: `calc(${splitPos.value * 100}% + 14px)` }}>New</span></>}
-      {cmp && s.mode === 'side' && !st.holdOld.value && <><div class="halves" /><span class="sidetag old" style={{ right: 'calc(50% + 14px)' }}>Old</span><span class="sidetag new" style={{ left: 'calc(50% + 14px)' }}>New</span></>}
+      {cmp && s.mode === 'side' && !st.holdOld.value && <><div class={`halves ${st.viewer.stacked ? 'stacked' : ''}`} /><span class="sidetag old side">Old</span><span class="sidetag new side">New</span></>}
       {st.holdOld.value && <span class="sidetag old" style={{ left: '50%', transform: 'translateX(-50%)' }}>Showing the old version</span>}
-      {hover.value && <div class={`readout ${hover.value.tone}`} style={{ left: hover.value.x + 16, top: hover.value.y + 18 }}>{hover.value.text}</div>}
+      {hover.value && <div class={`readout ${hover.value.tone}`} style={besidePointer(hover.value.x, hover.value.y)}>{hover.value.text}</div>}
       <svg class="gizmo" viewBox="-40 -40 80 80" ref={gizmo} onClick={look} role="img" aria-label="View direction. Click an axis to look along it." />
     </div>
   )

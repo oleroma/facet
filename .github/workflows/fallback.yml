@@ -7,7 +7,7 @@ name: Fallback build
 # then marks the commit ci-build. With checks=true (agent-check ci, before the merge) it only
 # runs the full checks and marks the commit checked, as agent-check pc does. It never runs on a push.
 # Every job has a timeout-minutes. Keep its actions on the Node 24 runtime.
-# Facet is a Windows app, so everything runs on Windows.
+# Facet's installer builds only on Windows, so everything runs there, the Android app too.
 on:
   workflow_dispatch:
     inputs:
@@ -44,6 +44,23 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: node-${{ hashFiles('package-lock.json') }}
           restore-keys: node-
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          cache-provider: basic
+      # Gradle's build cache, saved by every run so the next build reuses the newest outputs. The
+      # basic cache above is keyed by the build files, so its build cache goes stale.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-${{ github.run_id }}
+          restore-keys: gradle-build-cache-
 
       - name: Quick tests
         if: ${{ !inputs.checks }}
@@ -53,25 +70,35 @@ jobs:
         if: ${{ !inputs.checks }}
         run: n="$(bash .agents/build-number)" && echo "BUILD_NUMBER=$n" >> "$GITHUB_ENV"
 
+      # The APK's signing key comes from the repo's secrets, decoded for this step only.
       - name: Build
         if: ${{ !inputs.checks }}
         id: build
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -o pipefail
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/signing.jks"
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d >"$ANDROID_KEYSTORE"
           bash .agents/hooks/build | tee "$RUNNER_TEMP/build.out"
-          file="$(tr -d '\r' <"$RUNNER_TEMP/build.out" | sed -n 's/^build-file: \([^ ]*\) .*/\1/p' | head -n 1)"
-          echo "file=$file" >> "$GITHUB_OUTPUT"
+          files="$(tr -d '\r' <"$RUNNER_TEMP/build.out" | sed -n 's/^build-file: \([^ ]*\) .*/\1/p')"
+          echo "files=$(echo $files)" >> "$GITHUB_OUTPUT"
           echo "version=$(tr -d '\r' <"$RUNNER_TEMP/build.out" | sed -n 's/^build-file: [^ ]* \([^ ]*\)$/\1/p' | head -n 1)" >> "$GITHUB_OUTPUT"
-          echo "$(basename "$file")  SHA-256 \`$(sha256sum "$file" | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+          for file in $files; do
+            echo "$(basename "$file")  SHA-256 \`$(sha256sum "$file" | cut -d' ' -f1)\`  " >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Publish the build
         if: ${{ !inputs.checks }}
         env:
           GH_TOKEN: ${{ github.token }}
-          FILE: ${{ steps.build.outputs.file }}
+          FILES: ${{ steps.build.outputs.files }} # paths without spaces, one space between them
           VERSION: ${{ steps.build.outputs.version }}
         run: |
-          gh release create "build/$BUILD_NUMBER" "$FILE" --verify-tag --prerelease \
+          gh release create "build/$BUILD_NUMBER" $FILES --verify-tag --prerelease \
             --title "$VERSION" --notes "$(bash .agents/release-notes "$GITHUB_SHA" "$BUILD_NUMBER" "CI fallback build of $GITHUB_REF_NAME ($GITHUB_SHA)")"
 
       - name: Full checks

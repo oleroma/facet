@@ -2,3 +2,7 @@
 /build/
 node_modules/
 *.log
+# Gradle's own notes, when it is run without this repository's settings
+/android/.gradle/
+/android/build/
+/android/local.properties

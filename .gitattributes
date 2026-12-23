@@ -1,0 +1,3 @@
+# These run in bash, which fails on Windows line endings.
+android/gradlew text eol=lf
+*.sh text eol=lf
