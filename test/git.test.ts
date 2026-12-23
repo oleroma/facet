@@ -1,0 +1,53 @@
+import { afterAll, beforeAll, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+// @ts-ignore: plain CommonJS module of the main process
+import git from '../electron/git.cjs'
+
+let dir = ''
+const run = (...a: string[]) => execFileSync('git', ['-c', 'user.name=Ann', '-c', 'user.email=a@example.com', ...a], { cwd: dir }).toString()
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'facet test '))
+  run('init', '-q', '-b', 'main')
+  mkdirSync(join(dir, 'parts é'))
+  const body = (n: number) => 'v 0 0 0\n'.repeat(50) + `v ${n} 0 0\n`
+  writeFileSync(join(dir, 'parts é', 'a.obj'), body(1)); writeFileSync(join(dir, 'parts é', 'a.mtl'), 'old'); run('add', '-A'); run('commit', '-qm', 'one')
+  writeFileSync(join(dir, 'parts é', 'a.obj'), body(2)); writeFileSync(join(dir, 'parts é', 'a.mtl'), 'new'); run('commit', '-qam', 'two', '-m', 'with\n\na longer body')
+  writeFileSync(join(dir, 'other.txt'), 'x'); run('add', '-A'); run('commit', '-qm', 'unrelated')
+  renameSync(join(dir, 'parts é', 'a.obj'), join(dir, 'parts é', 'b.obj')); run('add', '-A'); run('commit', '-qm', 'rename')
+})
+afterAll(() => rmSync(dir, { recursive: true }))
+
+it('follows a file through a rename, in a folder with spaces and accents', async () => {
+  const f = join(dir, 'parts é', 'b.obj')
+  const h = await git.history(f)
+  expect(h.repo).toMatchObject({ ok: true, branch: 'main', tracked: true })
+  expect(h.revisions.map((r: any) => r.subject)).toEqual(['rename', 'two', 'one'])
+  expect(h.revisions[0]).toMatchObject({ from: 'parts é/a.obj', path: 'parts é/b.obj', author: 'Ann' })
+  expect(h.revisions[1].body).toContain('a longer body')
+  expect(h.dirty).toBe(false)
+  const one = h.revisions[2]
+  expect((await git.blob(h.repo.root, one.blob)).toString()).toContain('v 1 0 0')
+  expect(one.size).toBeGreaterThan(400)
+  expect((await git.sibling(h.repo.root, one.hash, one.path, 'a.mtl')).toString()).toBe('old')
+  await expect(git.sibling(h.repo.root, one.hash, one.path, '../../x')).rejects.toThrow('Outside')
+  writeFileSync(f, 'changed')
+  expect((await git.history(f)).dirty).toBe(true)
+})
+it('copes with files outside git and files never committed', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'plain-'))
+  writeFileSync(join(out, 'x.stl'), '')
+  expect((await git.history(join(out, 'x.stl'))).repo).toMatchObject({ ok: false, reason: 'no-repo' })
+  writeFileSync(join(dir, 'new.stl'), '')
+  const h = await git.history(join(dir, 'new.stl'))
+  expect(h.repo.tracked).toBe(false); expect(h.revisions).toEqual([])
+  rmSync(out, { recursive: true })
+})
+it('reads files stored in Git LFS', async () => {
+  try { execFileSync('git', ['lfs', 'version']) } catch { return }
+  run('lfs', 'install', '--local'); run('lfs', 'track', '*.ply'); writeFileSync(join(dir, 'big.ply'), 'real content'); run('add', '-A'); run('commit', '-qm', 'lfs')
+  const h = await git.history(join(dir, 'big.ply'))
+  expect((await git.blob(h.repo.root, h.revisions[0].blob)).toString()).toBe('real content')
+})

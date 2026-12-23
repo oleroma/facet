@@ -51,7 +51,7 @@ function start() {
       backgroundColor: '#15171a',
       titleBarStyle: 'hidden',
       titleBarOverlay: process.platform === 'darwin' ? undefined : { color: '#00000000', symbolColor: '#c9ced6', height: 44 },
-      icon: process.platform === 'linux' ? path.join(__dirname, '..', 'build', 'icon.png') : undefined,
+      ...(process.platform === 'linux' ? { icon: path.join(__dirname, '..', 'build', 'icon.png') } : {}),
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
     })
     const st = { file: null, unwatch: null, allowed: new Set(), ready: false, wantShow: !hidden }

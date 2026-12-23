@@ -16,9 +16,31 @@
   WriteRegStr HKCU "Software\Facet\Capabilities\FileAssociations" ".amf" "Facet.amf"
   WriteRegStr HKCU "Software\Facet\Capabilities\FileAssociations" ".wrl" "Facet.wrl"
   WriteRegStr HKCU "Software\RegisteredApplications" "Facet" "Software\Facet\Capabilities"
+  ; Quote the program path, so user names with spaces work.
+  WriteRegStr HKCU "Software\Classes\Facet.stl\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.obj\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.glb\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.gltf\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.ply\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.3mf\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.fbx\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.dae\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.off\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.3ds\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.amf\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Facet.wrl\shell\open\command" "" '"$INSTDIR\Facet.exe" "%1"'
 !macroend
 
 !macro customUnInstall
   DeleteRegValue HKCU "Software\RegisteredApplications" "Facet"
   DeleteRegKey HKCU "Software\Facet"
+!macroend
+
+; A viewer has nothing unsaved, so an update just closes it.
+!macro customCheckAppRunning
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}"'
+  Pop $R0
+  ${If} $R0 == 0
+    Sleep 800
+  ${EndIf}
 !macroend

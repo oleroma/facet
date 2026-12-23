@@ -8,9 +8,24 @@ const ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0',
 // Opening a model must never run programs that a repository's config names.
 const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '--no-pager']
 
+// Windows looks in the working folder before PATH, so a repository could bring its own
+// "git.exe". Resolve the real one from PATH first and always run that.
+let exe
+function gitPath() {
+  if (exe) return exe
+  const names = process.platform === 'win32' ? ['git.exe'] : ['git']
+  const dirs = (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).map((d) => d.replace(/^"|"$/g, '')).filter((d) => path.isAbsolute(d))
+  if (process.platform === 'win32') {
+    for (const v of ['ProgramFiles', 'ProgramW6432', 'LOCALAPPDATA']) if (process.env[v]) dirs.push(path.join(process.env[v], ...(v === 'LOCALAPPDATA' ? ['Programs'] : []), 'Git', 'cmd'))
+  }
+  for (const d of dirs) for (const n of names) { const p = path.join(d, n); if (fs.existsSync(p)) return (exe = p) }
+  throw Object.assign(new Error('Git was not found'), { code: 'ENOENT' })
+}
+
 function git(cwd, args, { input, maxBuffer = 1024 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
-    const p = execFile('git', [...SAFE, ...args],
+    // A missing git throws here, which rejects the promise.
+    const p = execFile(gitPath(), [...SAFE, ...args],
       { cwd, env: ENV, encoding: 'buffer', maxBuffer, windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
@@ -87,7 +102,7 @@ const LFS = Buffer.from('version https://git-lfs.github.com/spec/')
 async function smudge(cwd, buf) {
   if (buf.length > 1024 || !buf.subarray(0, LFS.length).equals(LFS)) return buf
   return new Promise((resolve, reject) => {
-    const p = spawn('git', [...SAFE, 'lfs', 'smudge'], { cwd, env: ENV, windowsHide: true })
+    const p = spawn(gitPath(), [...SAFE, 'lfs', 'smudge'], { cwd, env: ENV, windowsHide: true })
     const out = [], err = []
     p.stdout.on('data', (d) => out.push(d))
     p.stderr.on('data', (d) => err.push(d))

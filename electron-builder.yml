@@ -7,10 +7,8 @@ win:
   target: [{ target: nsis, arch: x64 }, { target: zip, arch: x64 }]
   icon: build/icon.ico
 nsis:
-  oneClick: false
+  oneClick: true
   perMachine: false
-  allowElevation: false
-  allowToChangeInstallationDirectory: true
   include: build/installer.nsh
   artifactName: Facet-Setup-${version}.exe
 fileAssociations:
