@@ -1,4 +1,5 @@
 // Fast parsers for the formats that carry plain triangles. They run in a worker.
+import { ShapeUtils, Vector2 } from 'three'
 import type { Flat } from './mesh'
 
 export function parseSTL(buf: ArrayBuffer): Flat {
@@ -6,7 +7,7 @@ export function parseSTL(buf: ArrayBuffer): Flat {
   if (n >= 84) {
     const tris = new DataView(buf).getUint32(80, true)
     // Trust the length over the "solid" prefix: many binary files start with it too.
-    if (84 + tris * 50 === n || (84 + tris * 50 < n && !looksAscii(buf))) return binarySTL(buf, tris)
+    if (84 + tris * 50 === n || (tris > 0 && 84 + tris * 50 < n && !looksAscii(buf))) return binarySTL(buf, tris)
   }
   if (!looksAscii(buf)) {
     if (n < 84) throw new Error('This STL file is incomplete')
@@ -17,14 +18,15 @@ export function parseSTL(buf: ArrayBuffer): Flat {
 
 function looksAscii(buf: ArrayBuffer) {
   const head = new TextDecoder('latin1').decode(new Uint8Array(buf, 0, Math.min(1024, buf.byteLength)))
-  return /^\s*solid/.test(head) && (/facet|endsolid/.test(head) || buf.byteLength < 84)
+  return /^(\u00ef\u00bb\u00bf)?\s*solid/i.test(head) && (/facet|endsolid/i.test(head) || buf.byteLength < 84)
 }
 
 function binarySTL(buf: ArrayBuffer, tris: number): Flat {
-  const src = new Uint8Array(buf)
+  // Every field starts at an even byte, so copy 16 bits at a time.
+  const src = new Uint16Array(buf, 0, buf.byteLength >> 1)
   const pos = new Float32Array(tris * 9)
-  const dst = new Uint8Array(pos.buffer)
-  for (let t = 0, s = 84 + 12, d = 0; t < tris; t++, s += 50, d += 36) for (let i = 0; i < 36; i++) dst[d + i] = src[s + i]
+  const dst = new Uint16Array(pos.buffer)
+  for (let t = 0, s = (84 + 12) / 2, d = 0; t < tris; t++, s += 25, d += 18) for (let i = 0; i < 18; i++) dst[d + i] = src[s + i]
   return { pos, index: iota(tris * 3), nrm: null }
 }
 
@@ -34,6 +36,8 @@ function asciiSTL(buf: ArrayBuffer): Flat {
   const c = new Cursor(b)
   // Look for "vertex" and read the three numbers behind it.
   for (let i = 0; i < b.length - 6; i++) {
+    // The name behind "solid" may hold any word.
+    if ((b[i] | 32) === 115 && (b[i + 1] | 32) === 111 && (b[i + 2] | 32) === 108 && (b[i + 3] | 32) === 105 && (b[i + 4] | 32) === 100) { c.i = i; c.line(); i = c.i - 1; continue }
     if ((b[i] | 32) === 118 && (b[i + 1] | 32) === 101 && (b[i + 2] | 32) === 114 && (b[i + 3] | 32) === 116 && (b[i + 5] | 32) === 120) {
       c.i = i + 6
       out.push3(c.num(), c.num(), c.num())
@@ -75,9 +79,9 @@ class Cursor {
   num(): number {
     const b = this.b
     while (b[this.i] <= 32) this.i++
-    const s = this.i
     let neg = false
     if (b[this.i] === 45) { neg = true; this.i++ } else if (b[this.i] === 43) this.i++
+    const from = this.i
     let m = 0, digits = 0, exp = 0, c = b[this.i]
     while (c >= 48 && c <= 57) { if (digits < 17) { m = m * 10 + c - 48; if (m) digits++ } else exp++; c = b[++this.i] }
     if (c === 46) { c = b[++this.i]; while (c >= 48 && c <= 57) { if (digits < 17) { m = m * 10 + c - 48; exp--; if (m) digits++ } c = b[++this.i] } }
@@ -88,7 +92,7 @@ class Cursor {
       while (c >= 48 && c <= 57) { e = e * 10 + c - 48; c = b[++this.i] }
       exp += en ? -e : e
     }
-    if (this.i === s) { while (b[this.i] > 32) this.i++; return 0 }
+    if (this.i === from) { while (b[this.i] > 32) this.i++; return 0 }
     const v = exp === 0 ? m : exp < 0 ? (exp > -64 ? m / POW[-exp] : 0) : m * (exp < 64 ? POW[exp] : Infinity)
     return neg ? -v : v
   }
@@ -101,6 +105,25 @@ class Cursor {
   }
   word() { this.blank(); const s = this.i; while (this.b[this.i] > 32) this.i++; return new TextDecoder().decode(this.b.subarray(s, this.i)) }
   rest() { this.blank(); const s = this.i; while (this.i < this.b.length && this.b[this.i] !== 10 && this.b[this.i] !== 13) this.i++; return new TextDecoder().decode(this.b.subarray(s, this.i)).trim() }
+}
+
+/** Triangles of a polygon with an inward corner, which a fan would get wrong; null when a fan will do. */
+function split(P: ArrayLike<number>, v: number[]): number[][] | null {
+  const n = v.length
+  let x = 0, y = 0, z = 0
+  const cross = (a: number, b: number, c: number) => {
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2]
+    return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]
+  }
+  for (let k = 2; k < n; k++) { const c = cross(v[0] * 3, v[k - 1] * 3, v[k] * 3); x += c[0]; y += c[1]; z += c[2] }
+  let bent = false
+  for (let k = 2; k < n && !bent; k++) { const c = cross(v[0] * 3, v[k - 1] * 3, v[k] * 3); bent = c[0] * x + c[1] * y + c[2] * z < 0 }
+  if (!bent) return null
+  // Seen along its largest direction, keeping the way it is wound.
+  const X = Math.abs(x), Y = Math.abs(y), Z = Math.abs(z), i = X >= Y && X >= Z ? 0 : Y >= Z ? 1 : 2, up = [x, y, z][i] > 0
+  const a = (i + (up ? 1 : 2)) % 3, b = (i + (up ? 2 : 1)) % 3
+  const t = ShapeUtils.triangulateShape(v.map((k) => new Vector2(P[k * 3 + a], P[k * 3 + b])), [])
+  return t.length ? t : null
 }
 
 export interface ObjGroup { material: string; start: number; count: number }
@@ -143,8 +166,9 @@ export function parseOBJ(buf: ArrayBuffer): ObjResult {
         n = n < 0 ? vn.n / 3 + n : n - 1
         pv.push(i); pt.push(t); pn.push(n)
       }
+      const cut = pv.length > 3 ? split(v.a, pv) : null
       for (let k = 2; k < pv.length; k++)
-        for (const j of [0, k - 1, k]) {
+        for (const j of cut ? cut[k - 2] ?? [0, 0, 0] : [0, k - 1, k]) {
           fv.push(pv[j]); ft.push(pt[j] >= 0 ? pt[j] : 0xffffffff); fn.push(pn[j] >= 0 ? pn[j] : 0xffffffff)
           if (pt[j] >= 0) hasT = true
           if (pn[j] >= 0) hasN = true
@@ -194,9 +218,12 @@ export function parseOFF(buf: ArrayBuffer): Flat {
   const index: number[] = []
   // Faces may carry trailing colours, so walk by lines for them.
   const lines = new TextDecoder().decode(buf).replace(/#.*/g, '').split('\n').map((l) => l.trim()).filter(Boolean)
-  for (const l of lines.slice(-nf)) {
-    const p = l.split(/\s+/).map(Number)
-    for (let k = 3; k <= p[0]; k++) index.push(p[1], p[k - 1], p[k])
+  for (const l of nf ? lines.slice(-nf) : []) {
+    const p = l.split(/\s+/).map(Number), v = p.slice(1, p[0] + 1)
+    if (v.some((x) => !(x >= 0 && x < nv))) throw new Error('This OFF file refers to vertices it does not contain')
+    const cut = v.length > 3 ? split(pos, v) : null
+    if (cut) for (const t of cut) index.push(v[t[0]], v[t[1]], v[t[2]])
+    else for (let k = 2; k < v.length; k++) index.push(v[0], v[k - 1], v[k])
   }
   return { pos, index: new Uint32Array(index), nrm: null }
 }

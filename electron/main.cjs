@@ -165,9 +165,17 @@ function start() {
       if (!isModel(file)) throw new Error('Not a model file')
       if (main) assign(win, file); else st.allowed.add(path.dirname(file))
       const s = await fsp.stat(file)
-      return { data: await fsp.readFile(file), mtime: s.mtimeMs, size: s.size }
+      return { data: await git.smudge(path.dirname(file), await fsp.readFile(file)), mtime: s.mtimeMs, size: s.size }
     },
-    readSibling(e, file, rel) { const { st } = of(e); return fsp.readFile(allow(st, path.join(path.dirname(file), rel))) },
+    async readSibling(e, file, rel) {
+      const { st } = of(e), p = path.resolve(path.dirname(file), rel)
+      try { return await fsp.readFile(allow(st, p)) } catch (err) {
+        const repo = st.allowed.has(path.dirname(file)) && /\.(mtl|bin|png|jpe?g|webp|tga|bmp|gif|ktx2)$/i.test(p) ? await git.info(file) : null
+        const r = repo?.ok ? path.relative(repo.root, p) : '..'
+        if (r.startsWith('..') || path.isAbsolute(r)) throw err
+        return fsp.readFile(p)
+      }
+    },
     async history(_e, file) { const h = await git.history(file); if (h.repo.ok) roots.add(h.repo.root); return h },
     models: (_e, file) => { if (!isModel(file)) throw new Error('Not a model file'); return git.models(file, EXT) },
     blob: (_e, r, sha) => git.blob(root(r), sha),

@@ -122,16 +122,17 @@ function keyUp(e: KeyboardEvent) {
   // Letting go of Alt after turning the view with it would move the focus to the window's menu.
   if (e.key === 'Alt' && settings.value.turnKeys.includes('alt')) e.preventDefault()
 }
+const letter = (e: KeyboardEvent) => (e.key.length === 1 && e.key > '~' && /^(Key|Digit)/.test(e.code) ? e.code.slice(-1) : e.key).toLowerCase()
 function keys(e: KeyboardEvent) {
   const t = e.target as HTMLElement
-  if (e.ctrlKey && e.key.toLowerCase() === 'o') { e.preventDefault(); pickFile(); return }
-  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') { e.preventDefault(); st.snapshot(true, 1); return }
+  if (e.ctrlKey && letter(e) === 'o') { e.preventDefault(); pickFile(); return }
+  if (e.ctrlKey && e.shiftKey && letter(e) === 'c') { e.preventDefault(); st.snapshot(true, 1); return }
   if (e.key === 'F11') { host.fullscreen(); return }
   if (githubPages.value) { if (e.key === 'Escape') githubBack(); return }
   if (e.ctrlKey || e.metaKey || e.altKey || !st.model.value) return
   const range = t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'range'
   if (range && e.key.startsWith('Arrow')) return
-  const s = settings.value, k = e.key.toLowerCase()
+  const s = settings.value, k = letter(e)
   const cmp = st.comparing.value
   if (e.code === 'Space') { if (cmp) { e.preventDefault(); if (!e.repeat) hold(true) } return }
   if (cmp && /^[1-7]$/.test(k)) { setMode(MODES[+k - 1][0]); return }
@@ -146,7 +147,7 @@ function keys(e: KeyboardEvent) {
   if (act[k]) { e.preventDefault(); act[k]() }
 }
 const pickFile = async () => { try { const f = await host.open(); if (f) st.openFile(f) } catch (e) { st.say((e as Error).message, true) } }
-const pickOther = async () => { const f = await host.open(); if (f) st.compare(f) }
+const pickOther = async () => { const f = await host.open(); if (f) st.compare(f, st.WORK, { fresh: true }) }
 function toggle(k: keyof st.Panels) {
   if (k === 'tree' && !st.tree.value) return
   const p = st.panel.value, on = !shown.value[k]

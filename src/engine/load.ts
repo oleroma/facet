@@ -1,5 +1,5 @@
 import {
-  BufferAttribute, BufferGeometry, Color, DoubleSide, Group, InstancedMesh, LoadingManager, Matrix3, Matrix4, Mesh, MeshStandardMaterial, SkinnedMesh, SRGBColorSpace, Texture, TextureLoader, Vector3,
+  BufferAttribute, BufferGeometry, Color, DoubleSide, Group, InstancedMesh, LoadingManager, Matrix3, Matrix4, Mesh, MeshStandardMaterial, SkinnedMesh, SRGBColorSpace, Texture, TextureLoader, Vector3, Vector4,
   type Material, type Object3D,
 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
@@ -178,7 +178,7 @@ export function flatten(root: Object3D): Flat {
   })
   const pos = new Float32Array(nv * 3), index = new Uint32Array(ni), nrm = normals && ni ? new Float32Array(nv * 3) : null
   let v0 = 0, i0 = 0
-  const p = new Vector3(), nm = new Matrix3()
+  const p = new Vector3(), turn = new Vector4(), nm = new Matrix3()
   for (const { mesh, m, n, i } of items) {
     const g = mesh.geometry, P = g.getAttribute('position'), N = g.getAttribute('normal')
     const bent = (mesh as SkinnedMesh).isSkinnedMesh || !!mesh.morphTargetInfluences?.some((x) => x)
@@ -187,7 +187,13 @@ export function flatten(root: Object3D): Flat {
       if (bent) mesh.getVertexPosition(k, p); else p.fromBufferAttribute(P, k)
       p.applyMatrix4(m)
       pos[(v0 + k) * 3] = p.x; pos[(v0 + k) * 3 + 1] = p.y; pos[(v0 + k) * 3 + 2] = p.z
-      if (nrm) { p.fromBufferAttribute(N, k).applyMatrix3(nm).normalize(); nrm[(v0 + k) * 3] = p.x; nrm[(v0 + k) * 3 + 1] = p.y; nrm[(v0 + k) * 3 + 2] = p.z }
+      if (nrm) {
+        p.fromBufferAttribute(N, k)
+        // Bones turn the normals too; a fourth number of 0 leaves their movement out.
+        if ((mesh as SkinnedMesh).isSkinnedMesh) { turn.set(p.x, p.y, p.z, 0); (mesh as SkinnedMesh).applyBoneTransform(k, turn as any); p.set(turn.x, turn.y, turn.z) }
+        p.applyMatrix3(nm).normalize()
+        nrm[(v0 + k) * 3] = p.x; nrm[(v0 + k) * 3 + 1] = p.y; nrm[(v0 + k) * 3 + 2] = p.z
+      }
     }
     // Mirrored parts keep their outside on the outside.
     const flip = m.determinant() < 0

@@ -42,15 +42,18 @@ function git(cwd, args, { input, env = ENV, maxBuffer = 1024 * 1024 * 1024 } = {
 const text = async (cwd, args, o) => (await git(cwd, args, o)).toString('utf8')
 
 /** Describe the repository that holds `file`, or say why there is none. */
-async function info(file) {
+const known = new Map()
+function info(file) {
   const dir = path.dirname(file)
+  let p = known.get(dir)
+  if (!p) { known.set(dir, p = where(dir)); setTimeout(() => known.delete(dir), 1000).unref?.() }
+  return p.then((r) => (r.ok ? { ...r, rel: r.prefix + path.basename(file) } : r))
+}
+async function where(dir) {
   try {
-    const out = await text(dir, ['rev-parse', '--show-toplevel', '--show-prefix'])
-    const [root, prefix = ''] = out.split(/\r?\n/)
-    const rel = prefix + path.basename(file)
-    let branch = ''
-    try { branch = (await text(dir, ['symbolic-ref', '--short', '-q', 'HEAD'])).trim() } catch { branch = 'detached' }
-    return { ok: true, root: path.normalize(root), rel, branch }
+    const [root, prefix = '', gitDir] = (await text(dir, ['rev-parse', '--show-toplevel', '--show-prefix', '--absolute-git-dir'])).split(/\r?\n/)
+    const branch = /^ref: refs\/heads\/(.+)/.exec(fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8'))?.[1] ?? 'detached'
+    return { ok: true, root: path.normalize(root), prefix, branch }
   } catch (e) {
     if (e.code === 'ENOENT') return { ok: false, reason: 'no-git' }
     if (/dubious ownership/.test(e.message)) return { ok: false, reason: 'unsafe', detail: e.message }
@@ -81,7 +84,7 @@ const RAW = ['--raw', '--no-abbrev', '-z', '--no-ext-diff', '--no-textconv']
 /** Commits reachable from `rev` that changed this exact path, newest first. */
 async function commits(cwd, rev, rel, limit) {
   const out = await text(cwd, ['--literal-pathspecs', 'log', `-n${limit}`, ...RAW, '--no-renames',
-    '--format=%x1e%H%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%b%x1f', rev, '--', rel])
+    '--diff-merges=first-parent', '--format=%x1e%H%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%b%x1f', rev, '--', rel])
   const list = []
   for (const rec of out.split('\x1e').slice(1)) {
     const [hash, author, date, refs, subject, body, raw = ''] = rec.split('\x1f')
@@ -106,6 +109,14 @@ async function commits(cwd, rev, rel, limit) {
  * after the commit, and a file that changed its name as well as its content must be mostly the same.
  */
 async function renamedFrom(cwd, rev) {
+  // Reading every moved file to compare them takes seconds, so try the ones with the same name first.
+  const gone = (await text(cwd, ['diff-tree', '-r', '--no-commit-id', '--name-only', '-z', '--no-renames', '--diff-filter=D', rev.hash])).split('\0').filter(Boolean)
+  if (!gone.length) return null
+  const same = gone.filter((p) => path.posix.basename(p) === path.posix.basename(rev.path))
+  if (same.length && (await text(cwd, ['--literal-pathspecs', 'diff-tree', '-r', '--no-commit-id', ...RAW, '-M30%', '--diff-filter=R', rev.hash, '--', rev.path, ...same])).includes('\0' + rev.path + '\0')) return same.length === 1 ? same[0] : renames(cwd, rev)
+  return renames(cwd, rev)
+}
+async function renames(cwd, rev) {
   const f = (await text(cwd, ['diff-tree', '-r', '--no-commit-id', ...RAW, '-M30%', '--diff-filter=R', rev.hash])).split('\0')
   for (let i = 0; i + 2 < f.length; i += 3) {
     if (f[i + 2] !== rev.path) continue
@@ -137,6 +148,7 @@ async function history(file, { limit = 300 } = {}) {
   if (!repo.ok) return { repo, revisions: [], dirty: false }
   const cwd = repo.root
   const web = webPage(cwd)
+  const state = text(cwd, ['--literal-pathspecs', 'status', '--porcelain', '-z', '--ignored', '--', repo.rel]).catch(() => '')
   const revisions = []
   try {
     let rev = 'HEAD', rel = repo.rel
@@ -153,12 +165,13 @@ async function history(file, { limit = 300 } = {}) {
   } catch { /* a repository with no commits yet */ }
   const live = revisions.filter((r) => !/^0+$/.test(r.blob))
   if (live.length) {
-    const sizes = (await text(cwd, ['cat-file', '--batch-check=%(objectsize)'], { input: live.map((r) => r.blob).join('\n') + '\n' })).split('\n')
+    // Never download every version of a partial clone just to learn its size.
+    const sizes = (await text(cwd, ['cat-file', '--batch-check=%(objectsize)'], { input: live.map((r) => r.blob).join('\n') + '\n', env: { ...ENV, GIT_NO_LAZY_FETCH: '1' } }).catch(() => '')).split('\n')
     live.forEach((r, i) => { r.size = Number(sizes[i]) || 0 })
   }
   let dirty = false, tracked = true
   try {
-    const st = await text(cwd, ['status', '--porcelain', '-z', '--ignored', '--', repo.rel])
+    const st = await state
     tracked = !/^(\?\?|!!)/.test(st)
     dirty = tracked && st.length > 0
   } catch { /* leave clean */ }
@@ -236,4 +249,4 @@ function watch(file, cb) {
   return () => { clearTimeout(timer); w?.close() }
 }
 
-module.exports = { info, history, models, blob, sibling, watch, githubToken }
+module.exports = { smudge, info, history, models, blob, sibling, watch, githubToken }

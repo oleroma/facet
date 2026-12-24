@@ -102,6 +102,7 @@ export function Overlay() {
     v.invalidate()
   }, [])
 
+  useEffect(() => { points.value = [] }, [st.file.value])
   // Cursor: exact distance while comparing, and clicks for the measuring tool.
   useEffect(() => {
     // The stage under this layer gets the pointer; this layer only holds labels.

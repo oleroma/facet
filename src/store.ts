@@ -48,6 +48,8 @@ effect(() => {
   try { localStorage.setItem('view', JSON.stringify(s)) } catch { /* private profile */ }
 })
 
+addEventListener('storage', (e) => { if (e.key === 'view' && e.newValue && !file.peek()) { const { look, ...v } = JSON.parse(e.newValue); set(v) } })
+
 export const file = signal<string | null>(null)
 export const model = signal<Model | null>(null)
 export const repo = signal<Repo | null>(null)
@@ -103,28 +105,35 @@ export function say(text: string, bad = false) {
 const models = new Map<string, Promise<Model>>()
 let workKey = ''
 let ticket = 0
+let asked = ''
 
 export async function openFile(path: string, reload = false) {
   if (!MODEL.test(path)) { say(`Facet cannot open ${base(path)}`, true); return }
   const my = ++ticket
+  asked = path
   busy.value = { text: `Opening ${base(path)}`, p: 0 }
-  // Asked for early, so that its panel appears together with the model.
+  const reading = files.read(path, true)
+  const past = files.history(path)
+  past.catch(() => {})
   const around = files.models(path).catch(() => null)
   try {
-    const f = await files.read(path, true)
+    const f = await reading
     if (my !== ticket) return
     const key = `${path}|${f.id ?? f.mtime}|${f.size}`
     let shown = false
     const early = (e: Model) => {
       if (my !== ticket || reload) return
       shown = true
+      compareTicket++
       clearCompare()
       viewer.setModel(e)
       requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))
     }
     const m = await loadModel(main, { key, name: base(path), data: f.data, sibling: (r) => files.readSibling(path, r), renderer: viewer.r, early })
     if (my !== ticket) { disposeModel(m); return }
-    const keepOld = reload ? oldId.value : null
+    const keepOld = reload ? oldId.value : null, keepNew = newId.value
+    if (reload && model.value) m.up = model.value.up
+    compareTicket++
     batch(() => {
       clearCompare()
       for (const [k, p] of models) if (!reload || k === workKey) { models.delete(k); p.then(disposeModel, () => {}) }
@@ -143,20 +152,21 @@ export async function openFile(path: string, reload = false) {
     // One frame to draw it, then tell the window it can appear.
     requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))
     around.then((t) => { if (my === ticket) tree.value = t })
-    const history = loadHistory(path, my)
+    const history = loadHistory(past, my)
     attachBVH(main, m).catch(() => {})
     if (!reload) files.folder(path).then((l) => { if (my === ticket) siblings.value = l }).catch(() => {})
+    if (keepOld) compare(keepOld, keepNew)
     await history
-    if (reload) { if (keepOld) compare(keepOld); else say('Reloaded: the file changed on disk') }
+    if (reload && !keepOld && my === ticket) { say('Reloaded: the file changed on disk') }
   } catch (e) {
     if (my === ticket) { busy.value = null; say(clean(e), true); host.shown() }
   }
 }
 const clean = (e: unknown) => ((e as Error)?.message ?? 'Something went wrong while drawing').replace(/^Error invoking remote method '\w+': (Error: )?/, '')
 
-async function loadHistory(path: string, my: number) {
+async function loadHistory(past: Promise<History>, my: number) {
   let h: History
-  try { h = await files.history(path) } catch (e) { h = { repo: { ok: false, reason: 'no-repo', detail: clean(e), root: '', rel: '', branch: '' }, revisions: [], dirty: false } }
+  try { h = await past } catch (e) { h = { repo: { ok: false, reason: 'no-repo', detail: clean(e), root: '', rel: '', branch: '' }, revisions: [], dirty: false } }
   if (my !== ticket) return
   batch(() => { repo.value = h.repo; revisions.value = h.revisions; dirty.value = h.dirty; truncated.value = !!h.truncated })
 }
@@ -165,13 +175,16 @@ async function loadHistory(path: string, my: number) {
 export async function refreshTree() {
   const path = file.value, my = ticket
   if (!path || onGitHub(path)) return
+  const past = files.history(path)
   const t = await files.models(path).catch(() => tree.value)
   if (my === ticket) tree.value = t
+  const h = await past.catch(() => null)
+  if (h && my === ticket && (h.dirty !== dirty.value || h.repo.branch !== repo.value?.branch || h.revisions[0]?.hash !== revisions.value[0]?.hash)) loadHistory(Promise.resolve(h), my)
 }
 
 /** Move to the next or previous model in the same folder. */
 export function step(d: number) {
-  const l = siblings.value, i = l.indexOf(file.value ?? '')
+  const l = siblings.value, i = l.indexOf(asked)
   if (l.length > 1 && i >= 0) openFile(l[(i + d + l.length) % l.length])
 }
 
@@ -184,10 +197,12 @@ function getModel(id: string): Promise<Model> {
     if (r) {
       const root = repo.value!.root
       const data = await files.blob(root, r.blob)
+      if (id !== oldId.value && id !== newId.value) throw new Error('No longer wanted')
       return loadModel(main, { key, name: base(r.path), data, sibling: (rel) => files.blobSibling(root, r.hash, r.path, rel), renderer: viewer.r })
     }
-    const f = await files.read(id, false)
-    return loadModel(main, { key, name: base(id), data: f.data, sibling: (rel) => files.readSibling(id, rel), renderer: viewer.r })
+    const at = id === WORK ? file.value! : id
+    const f = await files.read(at, false)
+    return loadModel(main, { key, name: base(at), data: f.data, sibling: (rel) => files.readSibling(at, rel), renderer: viewer.r })
   })()
   models.set(key, p)
   p.catch(() => models.delete(key))
@@ -205,22 +220,24 @@ export function clearCompare() {
 }
 
 export function stopCompare() {
-  compareTicket++
+  const my = ++compareTicket
   const m = model.value
   clearCompare()
   busy.value = null
   viewer.setDiff(null, null)
-  if (newId.value !== WORK) { newId.value = WORK; getModel(WORK).then((w) => { model.value = w; viewer.setModel(w, true) }) } else if (m) viewer.invalidate(true)
+  newId.value = WORK
+  if (m) getModel(WORK).then((w) => { if (my !== compareTicket || model.value === w) return; w.up = m.up; model.value = w; viewer.setModel(w, true) }, (e) => say(clean(e), true))
 }
 
 let compareTicket = 0
 const evicted = (e: unknown) => /evicted/.test((e as Error)?.message ?? '')
 
 /** Compare `old` with `next`, which is the file on disk unless told otherwise. */
-export async function compare(old: string, next: string = WORK, opt: { align?: boolean } = {}): Promise<void> {
+export async function compare(old: string, next: string = WORK, opt: { align?: boolean; fresh?: boolean } = {}): Promise<void> {
   const my = ++compareTicket
   oldId.value = old
   newId.value = next
+  if (opt.fresh) { models.get(old)?.then(disposeModel, () => {}); models.delete(old) }
   const slow = window.setTimeout(() => { if (my === compareTicket && !busy.value) busy.value = { text: 'Loading that version', p: 0 } }, 120)
   try {
     let [a, b] = await Promise.all([getModel(old), getModel(next)])
@@ -245,6 +262,7 @@ export async function compare(old: string, next: string = WORK, opt: { align?: b
     if (my !== compareTicket) return
     const tol = noiseFloor(d)
     probes = {}
+    a.up = b.up = model.value?.up ?? b.up
     batch(() => {
       if (model.value !== b) { model.value = b; viewer.setModel(b, true) }
       const s = settings.value
@@ -259,7 +277,7 @@ export async function compare(old: string, next: string = WORK, opt: { align?: b
     if (matDiff.value.length && d.maxDev <= tol && a.scene && b.scene) set({ shade: 'original', mode: 'swipe' })
     attachBVH(main, a).catch(() => {}); attachBVH(main, b).catch(() => {})
   } catch (e) {
-    if (my === compareTicket) { clearCompare(); viewer.setDiff(null, null); say(clean(e), true) }
+    if (my === compareTicket) { stopCompare(); say(clean(e), true) }
   } finally {
     clearTimeout(slow)
     if (my === compareTicket) busy.value = null

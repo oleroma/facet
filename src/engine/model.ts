@@ -2,7 +2,7 @@ import type { Object3D } from 'three'
 import type { MeshBVH } from 'three-mesh-bvh'
 import type { Stats } from './mesh'
 
-export interface TopoLite { nV: number; nT: number; pos: Float32Array; idx: Uint32Array; twin: Int32Array; faceN: Float32Array; faceArea: Float32Array }
+export interface TopoLite { nV: number; nT: number; pos: Float32Array; idx: Uint32Array; twin: Int32Array; faceN: Float32Array; faceArea: Float32Array; min: [number, number, number]; max: [number, number, number]; diag: number }
 
 /** Everything the viewer needs to show one version of one file. */
 export interface Model {

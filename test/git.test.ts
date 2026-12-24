@@ -100,3 +100,21 @@ it('does not take one LFS model for another', async () => {
   rmSync(join(dir, 'p1.3mf')); writeFileSync(join(dir, 'p2.3mf'), pointer('b')); run('add', '-A'); run('commit', '-qm', 'p2')
   expect((await git.history(join(dir, 'p2.3mf'))).revisions.map((r: any) => r.subject)).toEqual(['p2'])
 })
+it('keeps apart names with brackets, and lists a merge that changed the model', async () => {
+  const top = mkdtempSync(join(tmpdir(), 'facet odd ')), at = (p: string) => join(top, p)
+  const git1 = (...a: string[]) => execFileSync('git', ['-c', 'user.name=Ann', '-c', 'user.email=a@example.com', ...a], { cwd: top, stdio: 'pipe' }).toString()
+  const commit = (m: string) => { git1('add', '-A'); git1('commit', '-qm', m) }
+  git1('init', '-q', '-b', 'main')
+  writeFileSync(at('part[1].stl'), 'a'); writeFileSync(at('part1.stl'), 'a'); commit('one')
+  writeFileSync(at('part1.stl'), 'b')
+  expect((await git.history(at('part[1].stl'))).dirty).toBe(false)
+  git1('checkout', '-q', '--', 'part1.stl'); git1('checkout', '-qb', 'side')
+  writeFileSync(at('part1.stl'), 'side'); commit('side'); git1('checkout', '-q', 'main')
+  writeFileSync(at('part1.stl'), 'main'); commit('main edit')
+  try { git1('merge', 'side') } catch { /* the conflict is wanted */ }
+  writeFileSync(at('part1.stl'), 'both'); commit('merged')
+  const h = await git.history(at('part1.stl'))
+  expect(h.revisions[0].subject).toBe('merged')
+  expect((await git.blob(h.repo.root, h.revisions[0].blob)).toString()).toBe('both')
+  rmSync(top, { recursive: true })
+})

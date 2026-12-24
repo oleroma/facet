@@ -16,7 +16,10 @@ function touch(key: string) {
 const probe = (e: Entry) => (e.probe ??= new Probe(e.topo, makeBVH(e.topo)))
 
 function prep(key: string, flat: Flat, lite: boolean) {
-  for (const v of flat.pos) if (!Number.isFinite(v)) { flat.pos = flat.pos.map((x) => (Number.isFinite(x) ? x : 0)); break }
+  // Anything times zero is zero, except infinity and what is not a number.
+  let bad = 0
+  for (let i = 0; i < flat.pos.length; i++) bad += flat.pos[i] * 0
+  if (bad !== 0) flat.pos = flat.pos.map((x) => (Number.isFinite(x) ? x : 0))
   const t = topo(flat)
   if (!t.nT) throw new Error('This file has no triangles to show')
   const nrm = cornerNormals(flat, t)
@@ -24,7 +27,7 @@ function prep(key: string, flat: Flat, lite: boolean) {
   while (cache.size > LIMIT) cache.delete(cache.keys().next().value!)
   const out = {
     soup: soup(flat), normals: nrm.slice(), facets: facetNormals(t), edges: t.nT < 3_000_000 ? featureEdges(t) : new Float32Array(0), stats: stats(t),
-    topo: lite ? null : { nV: t.nV, nT: t.nT, pos: t.pos.slice(), idx: t.idx.slice(), twin: t.twin.slice(), faceN: t.faceN.slice(), faceArea: t.faceArea.slice() },
+    topo: lite ? null : { nV: t.nV, nT: t.nT, pos: t.pos.slice(), idx: t.idx.slice(), twin: t.twin.slice(), faceN: t.faceN.slice(), faceArea: t.faceArea.slice(), min: t.min, max: t.max, diag: t.diag },
   }
   const tr = [out.soup.buffer, out.normals.buffer, out.facets.buffer, out.edges.buffer]
   if (out.topo) tr.push(out.topo.pos.buffer, out.topo.idx.buffer, out.topo.twin.buffer, out.topo.faceN.buffer, out.topo.faceArea.buffer)
@@ -69,7 +72,7 @@ const ops: Record<string, (m: any, progress: (x: any, t?: Transferable[]) => voi
   },
   diff({ a, b, tol, budget, clean }, progress) {
     const A = touch(a), B = touch(b)
-    const r = diff(A.topo, B.topo, A.nrm, B.nrm, { tol, budget, clean, progress }, { get a() { return probe(A) }, get b() { return probe(B) } })
+    const r = diff(A.topo, B.topo, A.nrm, B.nrm, { tol, budget, clean, progress }, { a: A.probe, b: B.probe })
     const tr = [r.a, r.b].flatMap((s) => Object.values(s).map((v) => (v as Float32Array).buffer as ArrayBuffer))
     return [r, tr]
   },
