@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 // @ts-ignore: plain CommonJS module of the main process
@@ -18,8 +19,8 @@ beforeAll(() => {
   writeFileSync(join(dir, 'other.txt'), 'x'); run('add', '-A'); run('commit', '-qm', 'unrelated')
   renameSync(join(dir, 'parts é', 'a.obj'), join(dir, 'parts é', 'b.obj')); run('add', '-A'); run('commit', '-qm', 'rename')
 })
-// Windows cannot delete a repository while a git that read from it waits for more.
-const remove = (at: string) => rmSync(at, { recursive: true, maxRetries: 20, retryDelay: 300 })
+// Windows cannot delete a repository while a git that read from it waits for more. Waiting for that must let its timer run.
+const remove = (at: string) => rm(at, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 })
 afterAll(() => remove(dir))
 
 it('follows a file through a rename, in a folder with spaces and accents', async () => {
@@ -58,7 +59,7 @@ it('lists every model of the repository, without ignored and deleted ones', asyn
   // A sparse checkout leaves files out that are still in the index.
   git1('update-index', '--skip-worktree', 'top.stl'); rmSync(at('top.stl'))
   expect(await list('new/fresh.glb')).not.toContain('top.stl')
-  remove(top)
+  await remove(top)
   expect(await git.models(join(tmpdir(), 'x.stl'), endings)).toBeNull()
 })
 it('copes with files outside git and files never committed', async () => {
@@ -118,7 +119,7 @@ it('keeps apart names with brackets, and lists a merge that changed the model', 
   const h = await git.history(at('part1.stl'))
   expect(h.revisions[0].subject).toBe('merged')
   expect((await git.blob(h.repo.root, h.revisions[0].blob)).toString()).toBe('both')
-  remove(top)
+  await remove(top)
 })
 it('reads many versions at once, whatever their size, and names those that are missing', async () => {
   const top = mkdtempSync(join(tmpdir(), 'facet many '))
@@ -129,7 +130,7 @@ it('reads many versions at once, whatever their size, and names those that are m
   const none = 'ab'.repeat(20)
   const got = await Promise.all([...shas, none, ...shas].map((s) => git.blob(top, s).then((d: Buffer) => d.toString(), (e: Error) => e.message)))
   expect(got).toEqual([...texts, 'This version is not on this computer', ...texts])
-  remove(top)
+  await remove(top)
 })
 it('reads LFS files from the repository itself, and downloads none when asked not to', async () => {
   const at = join(dir, '.git', 'lfs', 'objects', 'cc', 'cc'), oid = 'c'.repeat(64)
