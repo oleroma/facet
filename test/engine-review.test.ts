@@ -65,3 +65,37 @@ describe('diff, harder cases', () => {
     expect(regions(r, noiseFloor(r)).map((g) => g.kind).sort()).toEqual(['added', 'removed'])
   })
 })
+
+it('draws the rim of a hole as strong as the hole changed there', () => {
+  // The new hole is 1 wider and 0.5 to the side. Its corners are elsewhere, so many are paired with corners far along the old rim.
+  const n = 24
+  const plate = (r: number, turn: number, aside: number) => {
+    const at = (i: number, r: number, z: number, inner: boolean) => { const a = (inner ? turn : 0) + (i * 2 * Math.PI) / n; return [r * Math.cos(a) + (inner ? aside : 0), r * Math.sin(a), z] }
+    return tris(Array.from({ length: n }, (_, i) => ([[10, 5, r, 5], [r, 5, r, -5], [r, -5, 10, -5], [10, -5, 10, 5]] as const).flatMap(([p, y, q, z]) => { const a = at(i, p, y, p === r), b = at(i + 1, p, y, p === r), c = at(i + 1, q, z, q === r), d = at(i, q, z, q === r); return [a, c, b, a, d, c] })).flat())
+  }
+  const d = run(plate(5, 0, 0), plate(6, 0.6, 0.5)), e = d.b.edges
+  const rim = [...d.b.edgeVal].flatMap((v, i) => (v >= 0 && e[i * 6 + 2] === 5 && e[i * 6 + 5] === 5 && Math.hypot(e[i * 6], e[i * 6 + 1]) < 8 ? [{ v, x: (e[i * 6] + e[i * 6 + 3]) / 2 }] : [])).sort((p, q) => p.x - q.x)
+  expect(rim.length).toBe(n)
+  // 0.5 on one side, 1.5 on the other.
+  expect(rim[0].v).toBeCloseTo(0.5, 0); expect(rim[0].v).toBeLessThan(0.7); expect(rim[n - 1].v).toBeGreaterThan(1.4); expect(rim[n - 1].v).toBeLessThan(1.7)
+})
+describe('outline of a hole', () => {
+  // A round hole whose rim has a few edges much shorter than the others, as cutting a mesh leaves them.
+  const angles = Array.from({ length: 24 }, (_, i) => (i * Math.PI) / 12).flatMap((a) => (a ? [a] : [a, 0.002, 0.004]))
+  const rim = angles.map((a) => [3 * Math.cos(a), 3 * Math.sin(a)]), n = rim.length
+  const out = rim.map(([x, y]) => { const k = 10 / Math.max(Math.abs(x), Math.abs(y)); return [x * k, y * k] })
+  const quads = (f: (i: number, j: number) => number[][]) => rim.flatMap((_, i) => { const [a, b, c, d] = f(i, (i + 1) % n); return [a, b, c, a, c, d] })
+  const plate = [...quads((i, j) => [[...rim[i], 2], [...out[i], 2], [...out[j], 2], [...rim[j], 2]]), ...quads((i, j) => [[...rim[j], 0], [...out[j], 0], [...out[i], 0], [...rim[i], 0]]), ...quads((i, j) => [[...out[i], 0], [...out[j], 0], [...out[j], 2], [...out[i], 2]])]
+  // Under its short edges the wall is cut so close to the top that no change can be seen there.
+  const wall = (from: (i: number) => number, to: (i: number) => number) => quads((i, j) => [[...rim[j], from(i)], [...rim[i], from(i)], [...rim[i], to(i)], [...rim[j], to(i)]])
+  const cut = (i: number) => (i < 2 ? 1.9999 : 1)
+  const holed = tris([...plate, ...wall(() => 0, cut), ...wall(cut, () => 2)])
+  const lid = (l: number[][], z: number) => l.slice(2).flatMap((p, i) => [l[0], l[i + 1], p].map((q) => [...q, z]))
+  /** The changed edges round the top of the hole that are drawn. */
+  const shown = (plain: Flat) => {
+    const d = run(plain, holed), e = d.b.edges, onRim = (i: number) => e[i + 2] === 2 && Math.hypot(e[i], e[i + 1]) < 3.1
+    return [...d.b.edgeVal].filter((v, i) => v > noiseFloor(d) && onRim(i * 6) && onRim(i * 6 + 3)).length
+  }
+  it('is there when the triangles of the plain face already met along it', () => { expect(shown(tris([...plate, ...lid(rim, 2), ...lid([...rim].reverse(), 0)]))).toBe(n) })
+  it('has no gaps where its edges are very short', () => { expect(shown(tris([...quads((i, j) => [[...out[i], 0], [...out[j], 0], [...out[j], 2], [...out[i], 2]]), ...lid(out, 2), ...lid([...out].reverse(), 0)]))).toBe(n) })
+})

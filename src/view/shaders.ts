@@ -1,10 +1,9 @@
 // GLSL shared by the viewer. All sizes are in device pixels, all distances in model units.
 
 export const COMMON = /* glsl */ `
-uniform float uTol, uRange, uWarp, uFrame, uTopo, uFine, uK;
+uniform float uTol, uRange, uWarp, uTopo, uFine, uK;
 uniform vec3 uAdd, uDel, uMod, uTopoC;
 uniform int uHeat;
-float hash12(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
 // 0 at the tolerance, a clear step just above it, 1 at the largest change.
 float level(float d){ return d<=uTol ? 0. : .3+.7*pow(clamp((d-uTol)/max(uRange-uTol,1e-20),0.,1.),uK); }
 vec3 hot(vec3 c, float k){ return mix(mix(c,vec3(dot(c,vec3(.33)))+.25,.35*(1.-k)), c*1.35+.04, k); }
@@ -58,8 +57,10 @@ export const FRAG_HEAD = /* glsl */ `
 ${COMMON}
 varying vec3 vBary;
 varying vec3 vWorldP;
+// Change per pixel across a border. fwidth would make it up to 1.4 times wider on slanted ones.
+float perPixel(float x){ return length(vec2(dFdx(x),dFdy(x))); }
 uniform int uShade;          // 0 studio 1 clay 2 metal 3 zebra 4 normals 5 flat
-uniform float uFlat, uWire, uPx, uTint, uBackMark, uGhost, uXray, uSectionOn, uShared;
+uniform float uFlat, uWire, uPx, uTint, uBackMark, uGhost, uXray, uBare, uSectionOn, uShared;
 uniform vec3 uWireC, uCap, uSideTint;
 uniform float uSideAmt;
 #ifdef DIFF
@@ -85,14 +86,16 @@ export const FRAG_CLIP = /* glsl */ `
 
 export const FRAG_COLOR = /* glsl */ `
 #include <color_fragment>
-float tintOn=1.;
+float tintOn=1., on=1.;
 #ifdef DIFF
 {
-  float ad=abs(vDev); float fw=max(fwidth(ad),1e-20);
-  float on=clamp((ad-uTol)/fw+.5,0.,1.);
+  float ad=abs(vDev); float fw=max(perPixel(ad),1e-20);
+  on=clamp((ad-uTol)/fw+.5,0.,1.);
   bool grow=(uOld>.5)?vDev<0.:vDev>0.;
   // Old surface inside the new shape is buried under added material; only the part outside is "gone".
   if(uGhost>.5 && (on<=0. || grow)) discard;
+  // Triangles cut differently on an unchanged face fade with the rest of that face.
+  if(uBare>.5 && on<=0.) discard;
   tintOn=uShared>.5?on:1.;
   gK=level(max(ad,uTol*1.0001))*on;
   gHue=hot(grow?uAdd:uDel,gK);
@@ -119,7 +122,7 @@ export const FRAG_OUT = /* glsl */ `
   vec3 V=normalize(vViewPosition); vec3 N=normal; vec3 base=diffuseColor.rgb;
   if(uShade==1) outgoingLight=clay(N,V)*base*1.35;
   else if(uShade==2) outgoingLight=metal(N,V)*mix(vec3(1.),base*1.5,.55);
-  else if(uShade==3){ vec3 r=reflect(-V,N); float s=sin(atan(r.y,length(r.xz))*26.); float a=fwidth(s); outgoingLight=mix(vec3(.02),vec3(.95),smoothstep(-a,a,s))*mix(vec3(1.),base*1.4,.5); }
+  else if(uShade==3){ vec3 r=reflect(-V,N); float s=sin(atan(r.y,length(r.xz))*26.); float a=perPixel(s); outgoingLight=mix(vec3(.02),vec3(.95),smoothstep(-a,a,s))*mix(vec3(1.),base*1.4,.5); }
   else if(uShade==4) outgoingLight=pow(N*.5+.5,vec3(2.2));
   else if(uShade==5) outgoingLight=base*.9;
   // Big changes light up by themselves, so shadow and angle cannot hide them.
@@ -132,14 +135,14 @@ export const FRAG_OUT = /* glsl */ `
     else if(uBackMark>.5) outgoingLight=vec3(.75,.08,.5)*(.35+.65*abs(dot(N,V)));
   }
   if(uWire>0.){
-    vec3 d=fwidth(vBary); vec3 e=smoothstep(d*(uWire*.5*uPx-.5),d*(uWire*.5*uPx+.6),vBary); float w=1.-min(min(e.x,e.y),e.z);
+    vec3 d=vec3(perPixel(vBary.x),perPixel(vBary.y),perPixel(vBary.z)); vec3 e=smoothstep(d*(uWire*.5*uPx-.5),d*(uWire*.5*uPx+.6),vBary); float w=1.-min(min(e.x,e.y),e.z);
     // Fade out where triangles are smaller than the line, instead of going solid.
     float dens=max(max(d.x,d.y),d.z)*uWire*uPx; w*=1.-smoothstep(.35,1.1,dens)*.85;
     outgoingLight=mix(outgoingLight,uWireC,w*.85);
   }
   float f=1.-abs(dot(N,V));
   if(uGhost>.5){
-    diffuseColor.a=clamp(.24+.2*gK+.4*f*f,0.,.9)*opacity; outgoingLight=gHue*(.55+.5*f+.35*gK);
+    diffuseColor.a=clamp(.24+.2*gK+.4*f*f,0.,.9)*on*opacity; outgoingLight=gHue*(.55+.5*f+.35*gK);
   } else if(uXray>.5){
     diffuseColor.a=(.07+.75*pow(f,2.2))*opacity; outgoingLight=mix(base*(.5+f),gHue,step(.001,gK)*.9); if(gK>0.) diffuseColor.a=max(diffuseColor.a,.45);
   }
@@ -147,84 +150,140 @@ export const FRAG_OUT = /* glsl */ `
 #include <opaque_fragment>
 `
 
+/**
+ * Is a place on the model visible? Lines and points ask this about their own middle and then show at full
+ * width or not at all. Testing each pixel's depth instead would let the surface that a line lies on cut into it,
+ * by an amount that changes with the angle, and the line would look jagged from some places and fine from others.
+ */
+const SEEN = /* glsl */ `
+uniform highp sampler2D tDepth;
+uniform vec4 uView;   // first and last pixel of this view in the depth picture
+uniform vec2 uRatio;  // depth pixels per pixel here
+uniform vec3 uEye;    // depth of the projection, depth per pixel of width, 1 with perspective
+float deep(vec2 q){ return texelFetch(tDepth,ivec2(clamp(q,uView.xy,uView.zw)),0).r; }
+// How much depth one pixel of distance towards the eye is.
+float pixelDepth(float z){ return (uEye.z>.5?abs(z*2.-1.+uEye.x):abs(uEye.x))*uEye.y; }
+float least(float a, float b){ return min(abs(a),abs(b)); }
+`
+
 export const LINE_VERT = /* glsl */ `
 ${COMMON}
 attribute vec3 iA, iB, iTA, iTB;
 attribute float iV;
-uniform vec2 uRes;
-uniform float uPx, uWidth, uGrow, uMorph, uOld, uBias, uSpan;
+uniform vec2 uRes, uOrigin;
+uniform float uPx, uWidth, uGrow, uMorph, uOld;
 uniform int uKind;    // 0 plain edges, 1 changed edges, 2 travel lines
-varying float vK, vAcross, vAlong, vTopo, vFlat;
-varying float vW;
-#include <clipping_planes_pars_vertex>
+#if NUM_CLIPPING_PLANES > 0
+uniform vec4 clippingPlanes[NUM_CLIPPING_PLANES];
+#endif
+flat varying vec4 vEnds;   // both ends in pixels
+flat varying vec3 vDepth;  // depth at both ends, half the width
+flat varying vec3 vLook;   // size of the change, 1 for new triangles only, 1 for an edge inside a flat face
 vec3 warp(vec3 p, vec3 t){ return uOld>.5 ? mix(p,t,uMorph) : t+(p-t)*uMorph*uWarp; }
+// Keeps the part of the line where the distance to a plane is positive; false when nothing is left.
+bool keep(inout vec4 a, inout vec4 b, float da, float db){
+  if(da<=0.&&db<=0.) return false;
+  if(da<0.) a=mix(a,b,da/(da-db)); else if(db<0.) b=mix(b,a,db/(db-da));
+  return true;
+}
 void main(){
-  vec3 a=iA, b=iB; vK=0.; vTopo=0.; vFlat=0.;
-  if(uKind==1){ a=warp(iA,iTA); b=warp(iB,iTB); vFlat=iV<0.?1.:0.; float d=abs(iV); vK=level(d); if(vK==0.) vTopo=1.; }
-  if(uKind==2){ b=iTA+(iA-iTA)*uWarp; a=iTA; vK=level(iV); }
+  vec3 a=iA, b=iB; float k=0., topo=0., inner=0.;
+  if(uKind==1){ a=warp(iA,iTA); b=warp(iB,iTB); inner=iV<0.?1.:0.; k=level(abs(iV)); if(k==0.) topo=1.; }
+  if(uKind==2){ b=iTA+(iA-iTA)*uWarp; a=iTA; k=level(iV); }
+  bool on=!(uKind==1&&((topo>.5&&uTopo<.5)||(inner>.5&&uFine<.5)))&&!(uKind==2&&k==0.);
   vec4 va=modelViewMatrix*vec4(a,1.), vb=modelViewMatrix*vec4(b,1.);
-  bool persp=projectionMatrix[2][3]==-1.;
-  if(persp){ float n=-1e-4*uSpan; if(va.z>n&&vb.z<n) va=mix(vb,va,(n-vb.z)/(va.z-vb.z)); else if(vb.z>n&&va.z<n) vb=mix(va,vb,(n-va.z)/(vb.z-va.z)); }
+  if(projectionMatrix[2][3]==-1.){ float near=projectionMatrix[3][2]/(projectionMatrix[2][2]-1.)*1.0001; on=on&&keep(va,vb,-va.z-near,-vb.z-near); }
+  #if NUM_CLIPPING_PLANES > 0
+  for(int i=0;i<NUM_CLIPPING_PLANES;i++){ vec4 p=clippingPlanes[i]; on=on&&keep(va,vb,p.w+dot(va.xyz,p.xyz),p.w+dot(vb.xyz,p.xyz)); }
+  #endif
+  if(!on){ gl_Position=vec4(2.,2.,2.,1.); vEnds=vec4(0.); vDepth=vec3(0.); vLook=vec3(0.); return; }
   vec4 ca=projectionMatrix*va, cb=projectionMatrix*vb;
-  vec2 sa=ca.xy/ca.w*uRes*.5, sb=cb.xy/cb.w*uRes*.5; vec2 dir=sb-sa; float len=length(dir); dir=len>1e-6?dir/len:vec2(1.,0.);
-  float w=uWidth*uPx; if(uKind==1) w=(vTopo>.5?uWidth*.75:(vFlat>.5?uWidth*.8:uWidth+uGrow*vK))*uPx; if(uKind==2) w=(uWidth+uGrow*.6*vK)*uPx;
-  float hidden=0.; if(uKind==1&&vTopo>.5&&uTopo<.5) hidden=1.; if(uKind==1&&vFlat>.5&&uFine<.5) hidden=1.; if(uKind==2&&vK==0.) hidden=1.;
-  float W=w*.5+1.; vW=w*.5;
-  vec4 c=position.x<.5?ca:cb; vec4 mv=position.x<.5?va:vb;
-  vec2 o=vec2(-dir.y,dir.x)*position.y*W + dir*(position.x<.5?-1.:1.)*W*.5;
-  vAcross=position.y*W; vAlong=position.x;
-  c.xy+=o/(uRes*.5)*c.w;
-  c.z-=uBias*c.w*(persp?1e-4:1.5e-5);
-  gl_Position=hidden>.5?vec4(2.,2.,2.,0.):c;
-  vec4 mvPosition=mv;
-  #include <clipping_planes_vertex>
+  vec2 sa=(ca.xy/ca.w*.5+.5)*uRes, sb=(cb.xy/cb.w*.5+.5)*uRes;
+  float w=uWidth;
+  if(uKind==1) w=topo>.5?uWidth*.75:inner>.5?uWidth*.8:uWidth+uGrow*k;
+  if(uKind==2) w=uWidth+uGrow*.6*k;
+  float h=w*uPx*.5;
+  vec2 dir=sb-sa; float len=length(dir); dir=len>1e-6?dir/len:vec2(1.,0.);
+  // A flat strip on the screen. Giving it the depth of the ends would bend its width between them.
+  vec2 p=(position.x<.5?sa:sb)+(vec2(-dir.y,dir.x)*position.y+dir*(position.x*2.-1.))*(h+1.);
+  gl_Position=vec4(p/uRes*2.-1.,0.,1.);
+  vEnds=vec4(sa,sb)+uOrigin.xyxy; vDepth=vec3(ca.z/ca.w*.5+.5,cb.z/cb.w*.5+.5,h); vLook=vec3(k,topo,inner);
 }`
 
 export const LINE_FRAG = /* glsl */ `
 ${COMMON}
-uniform vec3 uColor; uniform float uOpacity, uOld, uRoom, uPx; uniform int uKind;
-varying float vK, vAcross, vAlong, vTopo, vFlat, vW;
-#include <clipping_planes_pars_fragment>
-void main(){
-  #include <clipping_planes_fragment>
-  float a=clamp(vW-abs(vAcross)+.5,0.,1.)*uOpacity; vec3 c=uColor;
-  if(uKind==1){
-    if(vTopo>.5){ c=uTopoC; a*=.7; }
-    else { c=uOld>.5?hot(uDel,vK)*1.1:mix(mix(uAdd,vec3(1.),.55),vec3(1.),vK*.5); if(vFlat>.5) a*=.3*clamp(uRoom/(16.*uPx),0.,1.); else a*=.6+.4*vK; }
+${SEEN}
+uniform vec3 uColor; uniform float uOpacity, uOld, uRoom, uPx, uBehind; uniform int uKind;
+flat varying vec4 vEnds; flat varying vec3 vDepth, vLook;
+float seen(vec2 a, vec2 b, float t){
+  a*=uRatio; b*=uRatio;
+  vec2 ab=b-a; float len=length(ab); vec2 d=len>1e-4?ab/len:vec2(1.,0.), n=vec2(-d.y,d.x), c=a+ab*t;
+  float z=mix(vDepth.x,vDepth.y,t), slope=(vDepth.y-vDepth.x)/max(len,1.);
+  // A surface through the line falls away from it evenly to each side, however steep it is on the screen.
+  // How steep is measured further out, where neither rounding to pixels nor something in front confuses it.
+  // It must be the surface that is in the middle too: a floor may be steep while a wall in front hides the line.
+  float px=pixelDepth(z), steep=0.;
+  vec2 q=floor(c)+.5, o=q-c; float r0=deep(q)-slope*dot(o,d), x0=dot(o,n);
+  for(int s=-1;s<2;s+=2){
+    vec3 r, x;
+    for(int i=0;i<3;i++){ vec2 q=floor(c+n*float(s)*(1.2+1.2*float(i)))+.5, o=q-c; r[i]=deep(q)-slope*dot(o,d); x[i]=dot(o,n); }
+    float k1=(r.y-r.x)/(x.y-x.x), k2=(r.z-r.y)/(x.z-x.y), k=abs(k1)<abs(k2)?k1:k2;
+    if(abs(r.x+k*(x0-x.x)-r0)<px+.4*abs(k)) steep=max(steep,abs(k));
   }
-  if(uKind==2){ c=hot(uMod,vK)*1.15; a*=mix(.25,1.,vAlong)*clamp(uRoom/(12.*uPx),0.,1.); }
-  if(a<.004) discard;
-  gl_FragColor=vec4(c,a);
+  float room=1.5*px+1.3*steep+3e-7;
+  return smoothstep(-1.6*room,-room,r0-z);
+}
+vec3 srgb(vec3 c){ c=clamp(c,0.,1.); return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c)); }
+void main(){
+  vec2 a=vEnds.xy, b=vEnds.zw, ab=b-a, p=gl_FragCoord.xy;
+  float t=clamp(dot(p-a,ab)/max(dot(ab,ab),1e-12),0.,1.), h=vDepth.z, k=vLook.x;
+  float o=clamp(h-length(p-a-ab*t)+.5,0.,min(1.,2.*h));
+  if(o<=0.) discard;
+  vec3 c=uColor; o*=uOpacity;
+  if(uKind==1){
+    if(vLook.y>.5){ c=uTopoC; o*=.7; }
+    else { c=uOld>.5?hot(uDel,k)*1.1:mix(mix(uAdd,vec3(1.),.55),vec3(1.),k*.5); o*=vLook.z>.5?.3*clamp(uRoom/(16.*uPx),0.,1.):.6+.4*k; }
+  }
+  if(uKind==2){ c=hot(uMod,k)*1.15; o*=mix(.25,1.,t)*clamp(uRoom/(12.*uPx),0.,1.); }
+  o*=mix(uBehind,1.,seen(a,b,t));
+  // The colours of the screen, already multiplied: these pixels go on top of the finished picture.
+  gl_FragColor=vec4(srgb(c)*o,o);
 }`
 
 export const POINT_VERT = /* glsl */ `
 ${COMMON}
+${SEEN}
 attribute vec3 to; attribute float val; attribute float kind;
-uniform float uPx, uSize, uMorph, uOld, uBias, uRoom;
-varying float vK, vKind, vR;
+uniform vec2 uRes, uOrigin;
+uniform float uPx, uSize, uMorph, uOld, uRoom, uBehind;
+varying float vK, vKind, vR, vSeen;
 #include <clipping_planes_pars_vertex>
+float steep(vec2 q, vec2 d){ return least(deep(q+d*2.)-deep(q+d),deep(q+d*3.)-deep(q+d*2.)); }
 void main(){
   vK=level(val); vKind=vK==0.?2.:kind;
   vec3 p=uOld>.5?mix(position,to,uMorph):to+(position-to)*uMorph*uWarp;
   vec4 mvPosition=modelViewMatrix*vec4(p,1.);
   gl_Position=projectionMatrix*mvPosition;
-  bool persp=projectionMatrix[2][3]==-1.;
-  gl_Position.z-=uBias*gl_Position.w*(persp?1e-4:1.5e-5);
   float s=(vK==0.?uSize*.7:uSize*(.9+1.2*vK))*uPx; s=min(s,uRoom); vR=s*.5; gl_PointSize=s+2.;
-  if(vK==0.&&uTopo<.5) gl_Position=vec4(2.,2.,2.,0.);
+  vec3 e=gl_Position.xyz/gl_Position.w*.5+.5;
+  vec2 q=floor((e.xy*uRes+uOrigin)*uRatio)+.5;
+  float room=1.5*pixelDepth(e.z)+1.3*max(max(steep(q,vec2(1.,0.)),steep(q,vec2(-1.,0.))),max(steep(q,vec2(0.,1.)),steep(q,vec2(0.,-1.))))+3e-7;
+  vSeen=mix(uBehind,1.,smoothstep(-1.6*room,-room,deep(q)-e.z));
+  if((vK==0.&&uTopo<.5)||vSeen<=0.) gl_Position=vec4(2.,2.,2.,1.);
   #include <clipping_planes_vertex>
 }`
 
 export const POINT_FRAG = /* glsl */ `
 ${COMMON}
-uniform float uOpacity, uOld; varying float vK, vKind, vR;
+uniform float uOld; varying float vK, vKind, vR, vSeen;
 #include <clipping_planes_pars_fragment>
+vec3 srgb(vec3 c){ c=clamp(c,0.,1.); return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c)); }
 void main(){
   #include <clipping_planes_fragment>
-  float r=length(gl_PointCoord-.5)*(vR*2.+2.); float a=clamp(vR-r+.5,0.,1.)*uOpacity; if(a<.004) discard;
+  float r=length(gl_PointCoord-.5)*(vR*2.+2.); float a=clamp(vR-r+.5,0.,1.)*vSeen; if(a<.004) discard;
   vec3 c=vKind>1.5?uTopoC:vKind>.5?uMod:(uOld>.5?uDel:uAdd); c=hot(c,vK);
   c=mix(c,vec3(.02),smoothstep(vR*.62,vR*.8,r)*.75); c=mix(c,vec3(1.),(1.-smoothstep(0.,vR*.42,r))*.7*vK);
-  gl_FragColor=vec4(c,a);
+  gl_FragColor=vec4(srgb(c)*a,a);
 }`
 
 export const QUAD_VERT = /* glsl */ `varying vec2 vUv; void main(){ vUv=position.xy*.5+.5; gl_Position=vec4(position.xy,0.,1.); }`
@@ -263,7 +322,7 @@ void main(){
 }`
 
 export const FINAL_FRAG = /* glsl */ `
-varying vec2 vUv; uniform sampler2D tColor; uniform vec3 uBgA, uBgB; uniform float uExposure, uClear, uSplit, uPx, uVig; uniform int uTone; uniform vec2 uRes;
+varying vec2 vUv; uniform sampler2D tColor, tLines, tLines2; uniform vec2 uLines; uniform vec3 uBgA, uBgB; uniform float uExposure, uClear; uniform int uTone;
 vec3 neutral(vec3 c){ float s=.8-.04, d=.15; float x=min(c.r,min(c.g,c.b)); float o=x<.08?x-6.25*x*x:.04; c-=o; float p=max(c.r,max(c.g,c.b)); if(p<s) return c; float n=1.-(1.-s)*(1.-s)/(p+(1.-s)-s); c*=n/p; float g=1.-1./(d*(p-n)+1.); return mix(c,vec3(n),g); }
 vec3 aces(vec3 x){ x*=.8; return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
 vec3 agx(vec3 v){ const mat3 m=mat3(.842479062253094,.0423282422610123,.0423756549057051,.0784335999999992,.878468636469772,.0784336,.0792237451477643,.0791661274605434,.879142973793104); const mat3 n=mat3(1.19687900512017,-.0528968517574562,-.0529716355144438,-.0980208811401368,1.15190312990417,-.0980434501171241,-.0990297440797205,-.0989611768448433,1.15107367264116);
@@ -275,19 +334,22 @@ void main(){
   vec3 x=c.rgb/max(a,1e-4)*uExposure; x=uTone==0?neutral(x):uTone==1?aces(x):uTone==2?agx(x):x;
   float d=length((vUv-vec2(.5,.56))*vec2(1.,.9)); vec3 bg=mix(uBgA,uBgB,smoothstep(.0,.85,d));
   vec3 o=srgb(x);
-  if(uClear>.5){ gl_FragColor=vec4(o*a,a); return; }
-  o=mix(bg,o,a);
+  // Lines are as fine as the screen, whatever the resolution of the surfaces below them.
+  vec4 l=vec4(0.); ivec2 q=ivec2(gl_FragCoord.xy);
+  if(uLines.x>0.) l+=texelFetch(tLines,q,0)*uLines.x; if(uLines.y>0.) l+=texelFetch(tLines2,q,0)*uLines.y;
+  if(uClear>.5){ gl_FragColor=vec4(l.rgb+o*a*(1.-l.a),l.a+a*(1.-l.a)); return; }
+  o=l.rgb+mix(bg,o,a)*(1.-l.a);
   o+=(hash(gl_FragCoord.xy)-.5)/255.;
   gl_FragColor=vec4(o,1.);
 }`
 
 export const GRID_FRAG = /* glsl */ `
 varying vec3 vP; uniform float uStep, uFade, uGridOp; uniform vec3 uC, uCenter; uniform vec3 uX, uZ;
-float ln(vec2 p, float s, float w){ vec2 q=p/s, f=fwidth(q); vec2 g=abs(fract(q-.5)-.5)/max(f,1e-6); vec2 k=1.-smoothstep(w-.5,w+.5,g); float fade=1.-smoothstep(.25,.6,max(f.x,f.y)); return max(k.x,k.y)*fade; }
+float ln(vec2 p, float s, float w){ vec2 q=p/s, f=vec2(length(vec2(dFdx(q.x),dFdy(q.x))),length(vec2(dFdx(q.y),dFdy(q.y)))); vec2 g=abs(fract(q-.5)-.5)/max(f,1e-6); vec2 k=1.-smoothstep(w-.5,w+.5,g); float fade=1.-smoothstep(.25,.6,max(f.x,f.y)); return max(k.x,k.y)*fade; }
 void main(){
   vec2 p=vP.xz; float r=length(p-uCenter.xz)/uFade; float f=1.-smoothstep(.25,1.,r); if(f<=0.) discard;
   float a=ln(p,uStep,.5)*.22; a=max(a,ln(p,uStep*10.,.6)*.5); vec3 c=uC;
-  vec2 w=fwidth(p); float ax=1.-smoothstep(.6,1.6,abs(p.y)/w.y), az=1.-smoothstep(.6,1.6,abs(p.x)/w.x);
+  vec2 w=vec2(length(vec2(dFdx(p.x),dFdy(p.x))),length(vec2(dFdx(p.y),dFdy(p.y)))); float ax=1.-smoothstep(.6,1.6,abs(p.y)/w.y), az=1.-smoothstep(.6,1.6,abs(p.x)/w.x);
   if(ax>0.){ c=mix(c,uX,ax); a=max(a,ax*.8); } if(az>0.){ c=mix(c,uZ,az); a=max(a,az*.8); }
   gl_FragColor=vec4(c,a*f*uGridOp);
 }`

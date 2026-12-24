@@ -43,11 +43,15 @@ fun sha256(input: InputStream): String {
 class LfsStore(private val cache: File, private val github: () -> String?) {
 
     fun get(repo: Repository, pointer: LfsPointer): File {
-        val name = "${pointer.oid.substring(0, 2)}/${pointer.oid.substring(2, 4)}/${pointer.oid}"
-        val local = File(repo.commonDirectory, "lfs/objects/$name")
-        if (local.length() == pointer.size) return local
+        local(repo, pointer)?.let { return it }
         val server = server(repo) ?: throw IOException("$NOT_AVAILABLE The repository has no server to get it from.")
         return download(server, pointer)
+    }
+
+    /** The file if it is already here. */
+    fun local(repo: Repository, pointer: LfsPointer): File? {
+        val name = "${pointer.oid.substring(0, 2)}/${pointer.oid.substring(2, 4)}/${pointer.oid}"
+        return listOf(File(repo.commonDirectory, "lfs/objects/$name"), File(cache, pointer.oid)).find { it.length() == pointer.size }
     }
 
     /** [server] is an address that ends in info/lfs. */

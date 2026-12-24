@@ -21,11 +21,14 @@ export interface Host {
   history(file: string): Promise<History>
   /** Every model in the repository around a file, or null when there is none. */
   models(file: string): Promise<RepoModels | null>
-  blob(root: string, sha: string): Promise<Uint8Array>
+  /** `local` refuses what would have to be downloaded first. */
+  blob(root: string, sha: string, local?: boolean): Promise<Uint8Array>
   blobSibling(root: string, rev: string, path: string, rel: string): Promise<Uint8Array>
   folder(file: string): Promise<string[]>
   cacheGet(key: string): Promise<Uint8Array | null>
   cachePut(key: string, data: Uint8Array): Promise<void>
+  /** Which of these are in the cache. */
+  cacheHas(keys: string[]): Promise<boolean[]>
   saveImage(name: string, data: Uint8Array): Promise<string | null>
   copyImage(data: Uint8Array): Promise<void>
   reveal(file: string): Promise<void>

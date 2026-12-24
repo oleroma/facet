@@ -1,14 +1,13 @@
 import {
-  AmbientLight, BackSide, BoxGeometry, BufferAttribute, BufferGeometry, Color, DataTexture, DirectionalLight, DoubleSide, FloatType, FrontSide, Group,
-  HalfFloatType, InstancedBufferAttribute, InstancedBufferGeometry, InstancedInterleavedBuffer, InterleavedBufferAttribute, DepthTexture, Matrix4, Mesh, MeshBasicMaterial,
-  MeshStandardMaterial, NearestFilter, NoToneMapping, Object3D, OrthographicCamera, PCFShadowMap, Plane, PlaneGeometry, PMREMGenerator, Points, Raycaster,
-  RGBAFormat, Scene, ShaderMaterial, ShadowMaterial, SRGBColorSpace, Texture, UnsignedIntType, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget,
-  type Camera, type IUniform, type Material,
+  AmbientLight, Color, DepthTexture, DirectionalLight, DoubleSide, FloatType, Group, HalfFloatType, Matrix4, Mesh, NearestFilter, NoToneMapping, Object3D, OrthographicCamera, PCFShadowMap,
+  LinearFilter, Plane, PlaneGeometry, PMREMGenerator, Raycaster, RGBAFormat, Scene, ShaderMaterial, ShadowMaterial, SRGBColorSpace, Texture, UnsignedIntType, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget,
+  type Camera, type Material,
 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
 import { Controls, type TurnKey } from './controls'
+import { environment, lin, PALETTES, Parts, type Env, type LineSet, type Loaded, type Rect, type SideSet, type U } from './parts'
 import * as S from './shaders'
-import { noiseFloor, type DiffResult, type Region, type Side } from '../engine/diff'
+import type { DiffResult, Region } from '../engine/diff'
 import type { Model } from '../engine/model'
 
 export type Mode = 'changes' | 'heat' | 'overlay' | 'swipe' | 'side' | 'morph' | 'blink'
@@ -34,7 +33,7 @@ export interface ViewSettings {
   scale: number
   ao: number
   aoRadius: number
-  env: 'studio' | 'soft' | 'contrast' | 'daylight'
+  env: Env
   envRot: number
   exposure: number
   light: number
@@ -67,24 +66,10 @@ export interface ViewSettings {
   dark: boolean
 }
 
-export const PALETTES = {
-  git: { add: '#22c55e', del: '#f0384b', mod: '#ffb020', topo: '#8b7cf6' },
-  safe: { add: '#1f8fff', del: '#ff7a00', mod: '#ffe14d', topo: '#b48cff' },
-  neon: { add: '#00f0b5', del: '#ff2d95', mod: '#ffe600', topo: '#7aa2ff' },
-}
-
-type U = Record<string, IUniform>
-const lin = (c: string) => new Color(c)
-
-interface SideSet {
-  same: Mesh; changed: Mesh; ghost: Mesh; edges: LineSet; points: Points; pointsHid: Points; travel: LineSet; group: Group
-  /** Typical distance between changed vertices, or 0 if there are few. */
-  spacing: number
-  room: IUniform
-}
-interface LineSet { group: Group; front: Mesh; back: Mesh; dispose(): void }
-
-interface Loaded { model: Model; group: Group; body: Mesh; edges: LineSet; scene: Object3D | null }
+/** Finer than this, more pixels cost time and show nothing. */
+const MAX_DPR = 3
+/** The view counts as moving until nothing changed for this long, in ms. */
+const SETTLE = 120
 
 /** One of the two pictures that are blended for Overlay, Morph and a faded unchanged part. */
 type Layer = 'all' | 'old' | 'new' | 'bare'
@@ -98,6 +83,10 @@ export class Viewer {
   scene = new Scene()
   /** Everything in model space; turned so that the model's up is Y. */
   root = new Group()
+  /** Lines and points. They are drawn after the surfaces, with their own antialiasing at the full resolution of the screen. */
+  private over = new Scene()
+  /** Turned like `root`. */
+  private overRoot = new Group()
   settings!: ViewSettings
   a: Loaded | null = null
   b: Loaded | null = null
@@ -113,13 +102,8 @@ export class Viewer {
   radius = 1
   box = { min: new Vector3(), max: new Vector3() }
 
-  private u: U = {
-    uTol: { value: 0 }, uRange: { value: 1 }, uWarp: { value: 1 }, uFrame: { value: 0 }, uTopo: { value: 0 }, uFine: { value: 0 }, uK: { value: 0.45 },
-    uAdd: { value: lin('#0f0') }, uDel: { value: lin('#f00') }, uMod: { value: lin('#fa0') }, uTopoC: { value: lin('#88f') }, uHeat: { value: 0 },
-    uShade: { value: 0 }, uFlat: { value: 0 }, uWire: { value: 0 }, uPx: { value: 1 }, uBackMark: { value: 0 }, uSectionOn: { value: 0 },
-    uWireC: { value: lin('#0b0d10') }, uCap: { value: lin('#8d96a5') }, uTint: { value: 1 }, uRes: { value: new Vector2(1, 1) }, uSpan: { value: 1 },
-  }
-  private mats: Material[] = []
+  private parts: Parts
+  private u: U
   private clip = new Plane(new Vector3(0, -1, 0), 0)
   private key = new DirectionalLight(0xffffff, 1.6)
   private keyDir = new Vector3(-0.55, 1.15, 0.75).normalize()
@@ -129,6 +113,8 @@ export class Viewer {
   private rt: WebGLRenderTarget | null = null
   private aoRT!: WebGLRenderTarget
   private acc!: [WebGLRenderTarget, WebGLRenderTarget]
+  /** The lines of each picture that is blended. */
+  private lines: WebGLRenderTarget[] = []
   private quad = new Mesh(new PlaneGeometry(2, 2))
   private quadCam = new OrthographicCamera(-1, 1, 1, -1, 0, 1)
   private quadScene = new Scene()
@@ -144,10 +130,9 @@ export class Viewer {
   /** Smoothed time between frames, in ms. */
   private pace = 16
   private running = false
-  private w = 0
-  private h = 0
+  /** Size of the picture in CSS pixels, and in pixels of the screen. */
+  private size = { w: 0, h: 0, pw: 0, ph: 0 }
   private rtKey = ''
-  private white: DataTexture
   private blinkTimer = 0
   private lost = false
   bgColors: [string, string] = ['#2a2d32', '#15171a']
@@ -162,6 +147,9 @@ export class Viewer {
     this.r.localClippingEnabled = true
     this.r.autoClear = false
     this.r.setClearColor(0, 0)
+    this.parts = new Parts(this.r)
+    this.u = this.parts.u
+    this.over.add(this.overRoot)
     this.pmrem = new PMREMGenerator(this.r)
     this.controls = new Controls(overlay)
     this.controls.onChange = () => this.invalidate()
@@ -185,123 +173,44 @@ export class Viewer {
     this.grid.renderOrder = -1
     this.scene.add(this.ground, this.grid)
 
-    this.white = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); this.white.needsUpdate = true
     const quadMat = (fragmentShader: string, uniforms: U) => new ShaderMaterial({ vertexShader: S.QUAD_VERT, fragmentShader, uniforms, depthTest: false, depthWrite: false })
     this.ao = quadMat(S.AO_FRAG, { tDepth: { value: null }, uProj: { value: new Matrix4() }, uInv: { value: new Matrix4() }, uRect: { value: new Vector4(0, 0, 1, 1) }, uTexel: { value: new Vector2() }, uRadius: { value: 1 }, uFrame: { value: 0 }, uStrength: { value: 1 }, uN: { value: 10 } })
     this.comp = quadMat(S.COMP_FRAG, { tColor: { value: null }, tAO: { value: null }, tDepth: { value: null }, tPrev: { value: null }, uAO: { value: 0 }, uBlend: { value: 1 }, uTexel: { value: new Vector2() } })
-    this.final = quadMat(S.FINAL_FRAG, { tColor: { value: null }, uBgA: { value: new Color() }, uBgB: { value: new Color() }, uExposure: { value: 1 }, uClear: { value: 0 }, uSplit: { value: 0 }, uPx: { value: 1 }, uVig: { value: 0 }, uTone: { value: 0 }, uRes: { value: new Vector2() } })
+    this.final = quadMat(S.FINAL_FRAG, { tColor: { value: null }, uBgA: { value: new Color() }, uBgB: { value: new Color() }, uExposure: { value: 1 }, uClear: { value: 0 }, uTone: { value: 0 }, tLines: { value: null }, tLines2: { value: null }, uLines: { value: new Vector2() } })
     this.quad.frustumCulled = false
     this.quadScene.add(this.quad)
-    new ResizeObserver(() => this.invalidate()).observe(canvas.parentElement!)
-  }
-
-  // ---- Materials ---------------------------------------------------------
-
-  private body(diff: boolean, o: { old?: boolean; ghost?: boolean } = {}): MeshStandardMaterial & { u: U } {
-    const m = new MeshStandardMaterial({ color: '#b4bac4', roughness: 0.52, metalness: 0.02, side: DoubleSide }) as MeshStandardMaterial & { u: U }
-    const own: U = { uGhost: { value: o.ghost ? 1 : 0 }, uShared: { value: 0 }, uXray: { value: 0 }, uSideTint: { value: new Color() }, uSideAmt: { value: 0 }, uMorph: { value: o.old ? 0 : 1 }, uOld: { value: o.old ? 1 : 0 } }
-    m.u = own
-    if (diff) m.defines = { ...m.defines, DIFF: '' }
-    // Shadows from the thin side only would leave gaps on open meshes.
-    m.shadowSide = DoubleSide
-    m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, this.u, own)
-      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + S.VERT_HEAD).replace('#include <beginnormal_vertex>', S.VERT_NORMAL).replace('#include <begin_vertex>', S.VERT_BEGIN)
-      s.fragmentShader = s.fragmentShader
-        .replace('#include <common>', '#include <common>\n' + S.FRAG_HEAD)
-        .replace('#include <clipping_planes_fragment>', S.FRAG_CLIP)
-        .replace('#include <color_fragment>', S.FRAG_COLOR)
-        .replace('#include <normal_fragment_begin>', S.FRAG_NORMAL)
-        .replace('#include <opaque_fragment>', S.FRAG_OUT)
-    }
-    m.customProgramCacheKey = () => (diff ? 'diff' : 'body')
-    if (o.ghost) { m.transparent = true; m.depthWrite = false }
-    this.mats.push(m)
-    return m
-  }
-
-  private lines(kind: 0 | 1 | 2, d: { seg?: Float32Array; a?: Float32Array; b?: Float32Array; ta?: Float32Array; tb?: Float32Array; val?: Float32Array }, o: { old?: boolean; color?: string; width?: number; grow?: number; opacity?: number; bias?: number; room?: IUniform }): LineSet {
-    const g = new InstancedBufferGeometry()
-    g.setAttribute('position', new BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]), 3))
-    g.setIndex([0, 1, 2, 0, 2, 3])
-    const pair = (x: Float32Array, n1: string, n2: string) => {
-      const buf = new InstancedInterleavedBuffer(x, 6, 1)
-      g.setAttribute(n1, new InterleavedBufferAttribute(buf, 3, 0)); g.setAttribute(n2, new InterleavedBufferAttribute(buf, 3, 3))
-    }
-    let n = 0
-    if (d.seg) { pair(d.seg, 'iA', 'iB'); n = d.seg.length / 6 }
-    if (d.ta) pair(d.ta, 'iTA', 'iTB')
-    if (kind === 2) { g.setAttribute('iA', new InstancedBufferAttribute(d.a!, 3)); g.setAttribute('iTA', new InstancedBufferAttribute(d.b!, 3)); n = d.a!.length / 3 }
-    if (d.val) g.setAttribute('iV', new InstancedBufferAttribute(d.val, 1))
-    g.instanceCount = n
-    const own: U = {
-      uColor: { value: lin(o.color ?? '#0b0d10') }, uOpacity: { value: o.opacity ?? 1 }, uWidth: { value: o.width ?? 1.2 }, uGrow: { value: o.grow ?? 0 },
-      uMorph: { value: o.old ? 0 : 1 }, uOld: { value: o.old ? 1 : 0 }, uBias: { value: o.bias ?? 1 }, uRoom: o.room ?? { value: 1e6 }, uKind: { value: kind },
-    }
-    const make = (back: boolean) => {
-      const m = new ShaderMaterial({
-        vertexShader: S.LINE_VERT, fragmentShader: S.LINE_FRAG, transparent: true, depthWrite: false, side: DoubleSide, clipping: true,
-        uniforms: { ...this.u, ...own, uOpacity: { value: (o.opacity ?? 1) * (back ? 0.2 : 1) } },
-      })
-      if (back) m.depthFunc = 5 as any // GreaterDepth: only where something is in front
-      this.mats.push(m)
-      const mesh = new Mesh(g, m)
-      mesh.frustumCulled = false
-      mesh.renderOrder = back ? 3 : 4 + kind
-      return mesh
-    }
-    const front = make(false), back = make(true)
-    const group = new Group()
-    group.add(front, back)
-    back.visible = false
-    group.visible = n > 0
-    return { group, front, back, dispose: () => { g.dispose(); this.drop(front.material as Material); this.drop(back.material as Material) } }
-  }
-
-  private programs = new Set<unknown>()
-  /**
-   * Let go of a material. The graphics driver throws a shader away with its last material and then takes up
-   * to a second to build it again, with the view frozen, so the first material of each shader stays.
-   */
-  private drop(m: Material) {
-    const own = [...((this.r.properties.get(m) as { programs?: Map<string, unknown> }).programs?.values() ?? [])]
-    if (own.some((p) => !this.programs.has(p))) own.forEach((p) => this.programs.add(p))
-    else m.dispose()
-    const i = this.mats.indexOf(m); if (i >= 0) this.mats.splice(i, 1)
+    const box = canvas.parentElement!
+    // With Windows at 125% or 150%, a size in CSS pixels times the scale is not always a whole number of pixels.
+    // Only the browser knows how it rounded; one pixel off, and the whole picture is stretched and blurred.
+    new ResizeObserver(([e]) => {
+      const { inlineSize: pw, blockSize: ph } = e.devicePixelContentBoxSize[0], over = Math.max(1, devicePixelRatio / MAX_DPR)
+      this.size = { w: box.clientWidth, h: box.clientHeight, pw: Math.round(pw / over), ph: Math.round(ph / over) }
+      // Right now, before the page is shown at its new size, so that the old picture is never stretched to it.
+      if (this.settings && this.b && !this.lost) { this.samples = 0; this.draw() }
+      this.invalidate()
+    }).observe(box, { box: 'device-pixel-content-box' })
   }
 
   // ---- Content -----------------------------------------------------------
 
-  private load(model: Model): Loaded {
-    const g = new BufferGeometry()
-    g.setAttribute('position', new BufferAttribute(model.soup, 3))
-    g.setAttribute('normal', new BufferAttribute(model.normals, 4, true)); g.setAttribute('face', new BufferAttribute(model.facets, 4, true))
-    const body = new Mesh(g, this.body(false))
-    body.castShadow = body.receiveShadow = true
-    body.frustumCulled = false
-    const edges = this.lines(0, { seg: model.edges }, { width: 1.1, bias: 1 })
-    const group = new Group()
-    group.add(body, edges.group)
-    if (model.scene) { model.scene.visible = false; group.add(model.scene) }
-    this.root.add(group)
-    return { model, group, body, edges, scene: model.scene }
+  private add(m: Model): Loaded {
+    const l = this.parts.load(m)
+    this.root.add(l.group); this.overRoot.add(l.edges.mesh)
+    return l
   }
 
-  private unload(l: Loaded | null) {
-    if (!l) return
-    this.root.remove(l.group)
-    l.body.geometry.dispose(); this.drop(l.body.material as Material); l.edges.dispose()
-    if (l.scene) l.group.remove(l.scene)
+  private remove(l: Loaded) {
+    this.root.remove(l.group); this.overRoot.remove(l.edges.mesh)
+    this.parts.unload(l)
   }
 
   /** Show a model. `keep` leaves the camera where it is, for live reload. */
   setModel(m: Model, keep = false) {
     this.setDiff(null, null)
-    this.unload(this.b)
-    this.b = this.load(m)
+    if (this.b) this.remove(this.b)
+    this.b = this.add(m)
     const up = m.up === 'z' ? -Math.PI / 2 : 0
-    this.root.rotation.x = up
-    this.root.updateMatrixWorld(true)
+    for (const g of [this.root, this.overRoot]) { g.rotation.x = up; g.updateMatrixWorld(true) }
     this.measure()
     if (!keep) this.frame(true)
     this.apply(this.settings)
@@ -324,7 +233,6 @@ export class Viewer {
     this.radius = Math.max(bb.max.distanceTo(bb.min) / 2, 1e-6)
     this.controls.radius = this.radius
     this.controls.home.copy(this.center)
-    this.u.uSpan.value = this.radius
     const R = this.radius
     this.ground.position.set(this.center.x, bb.min.y - R * 0.0012, this.center.z)
     this.ground.scale.setScalar(R * 14)
@@ -339,7 +247,7 @@ export class Viewer {
     this.key.target.position.copy(this.center)
     this.key.shadow.normalBias = R * 0.004
     this.key.shadow.bias = -0.0004
-    if (this.bounds) { this.scene.remove(this.bounds.group); this.bounds.dispose() }
+    if (this.bounds) { this.over.remove(this.bounds.mesh); this.bounds.dispose() }
     const { min: a, max: b } = bb
     const seg: number[] = []
     for (let k = 0; k < 3; k++) for (let i = 0; i < 4; i++) {
@@ -348,78 +256,22 @@ export class Viewer {
       p[k] = A[k]; q[k] = B[k]; p[o[0]] = q[o[0]] = i & 1 ? B[o[0]] : A[o[0]]; p[o[1]] = q[o[1]] = i & 2 ? B[o[1]] : A[o[1]]
       seg.push(...p, ...q)
     }
-    this.bounds = this.lines(0, { seg: new Float32Array(seg) }, { color: '#7f8a9c', width: 1, opacity: 0.8 })
-    this.scene.add(this.bounds.group)
-  }
-
-  private side(l: Loaded, s: Side, old: boolean): SideSet {
-    const group = new Group()
-    const g1 = new BufferGeometry()
-    g1.setAttribute('position', l.body.geometry.getAttribute('position')); g1.setAttribute('normal', l.body.geometry.getAttribute('normal')); g1.setAttribute('face', l.body.geometry.getAttribute('face'))
-    g1.setIndex(new BufferAttribute(s.same, 1))
-    const same = new Mesh(g1, this.body(false, { old }))
-    const g2 = new BufferGeometry()
-    g2.setAttribute('position', new BufferAttribute(s.pos, 3)); g2.setAttribute('normal', new BufferAttribute(s.nrm, 3)); g2.setAttribute('face', new BufferAttribute(s.face, 3))
-    g2.setAttribute('dev', new BufferAttribute(s.dev, 1)); g2.setAttribute('to', new BufferAttribute(s.to, 3)); g2.setAttribute('paired', new BufferAttribute(s.paired, 1))
-    const changed = new Mesh(g2, this.body(true, { old }))
-    const ghost = new Mesh(g2, this.body(true, { old, ghost: true }))
-    ghost.renderOrder = 2
-    // First, so that what it covers is skipped instead of shaded twice.
-    changed.renderOrder = -0.5
-    // On dense meshes, markers shrink with the room they have, so the surface colour stays readable.
-    const room: IUniform = { value: 1e6 }
-    let spacing = 0
-    if (s.pointKind.length > 300) {
-      const len: number[] = [], e = s.edges, step = Math.max(6, Math.floor(e.length / 6 / 2000) * 6)
-      for (let i = 0; i + 5 < e.length; i += step) len.push(Math.hypot(e[i] - e[i + 3], e[i + 1] - e[i + 4], e[i + 2] - e[i + 5]))
-      spacing = len.sort((a, b) => a - b)[len.length >> 2] ?? 0
-    }
-    const edges = this.lines(1, { seg: s.edges, ta: s.edgeTo, val: s.edgeVal }, { old, width: 1.5, grow: 2.2, bias: 2, room })
-    const g3 = new BufferGeometry()
-    g3.setAttribute('position', new BufferAttribute(s.points, 3)); g3.setAttribute('to', new BufferAttribute(s.pointTo, 3))
-    g3.setAttribute('val', new BufferAttribute(s.pointVal, 1)); g3.setAttribute('kind', new BufferAttribute(s.pointKind, 1))
-    const pt = (back: boolean) => {
-      const m = new ShaderMaterial({
-        vertexShader: S.POINT_VERT, fragmentShader: S.POINT_FRAG, transparent: true, depthWrite: false, clipping: true,
-        uniforms: { ...this.u, uSize: { value: 4 }, uRoom: room, uMorph: { value: old ? 0 : 1 }, uOld: { value: old ? 1 : 0 }, uBias: { value: 4 }, uOpacity: { value: back ? 0.22 : 1 } },
-      })
-      if (back) m.depthFunc = 5 as any
-      this.mats.push(m)
-      const p = new Points(g3, m)
-      p.frustumCulled = false; p.renderOrder = back ? 3 : 8
-      return p
-    }
-    const points = pt(false), pointsHid = pt(true)
-    // Travel lines: only vertices with a counterpart really went from one place to another.
-    const n = s.pointKind.reduce((k, v) => k + (v === 1 ? 1 : 0), 0)
-    const from = new Float32Array(n * 3), to = new Float32Array(n * 3), val = new Float32Array(n)
-    for (let i = 0, k = 0; i < s.pointKind.length; i++) if (s.pointKind[i] === 1) { from.set(s.points.subarray(i * 3, i * 3 + 3), k * 3); to.set(s.pointTo.subarray(i * 3, i * 3 + 3), k * 3); val[k++] = s.pointVal[i] }
-    const travel = this.lines(2, { a: from, b: to, val }, { width: 1.4, grow: 2, bias: 3, room })
-    for (const m of [same, changed]) { m.castShadow = m.receiveShadow = true }
-    for (const m of [same, changed, ghost]) m.frustumCulled = false
-    group.add(same, changed, ghost, edges.group, points, pointsHid, travel.group)
-    this.root.add(group)
-    return { same, changed, ghost, edges, points, pointsHid, travel, group, spacing, room }
+    this.bounds = this.parts.bounds(new Float32Array(seg))
+    this.over.add(this.bounds.mesh)
   }
 
   setDiff(old: Model | null, r: DiffResult | null) {
     if (this.sides) {
-      for (const s of [this.sides.a, this.sides.b]) {
-        this.root.remove(s.group)
-        // The unchanged part shares vertex buffers with the body, which stays.
-        s.same.geometry.setIndex(null); s.same.geometry.deleteAttribute('position'); s.same.geometry.deleteAttribute('normal'); s.same.geometry.deleteAttribute('face'); s.same.geometry.dispose()
-        for (const m of [s.changed, s.points]) m.geometry.dispose()
-        for (const m of [s.same, s.changed, s.ghost, s.points, s.pointsHid]) this.drop(m.material as Material)
-        s.edges.dispose(); s.travel.dispose()
-      }
+      for (const s of [this.sides.a, this.sides.b]) { this.root.remove(s.group); this.overRoot.remove(s.over); this.parts.dropSide(s, true) }
       this.sides = null
     }
-    this.unload(this.a)
+    if (this.a) this.remove(this.a)
     this.a = null
     this.result = r
     if (old && r && this.b) {
-      this.a = this.load(old)
-      this.sides = { a: this.side(this.a, r.a, true), b: this.side(this.b, r.b, false) }
+      this.a = this.add(old)
+      this.sides = { a: this.parts.side(this.a, r.a, true), b: this.parts.side(this.b, r.b, false) }
+      for (const s of [this.sides.a, this.sides.b]) { this.root.add(s.group); this.overRoot.add(s.over) }
     }
     if (this.b) this.measure()
     if (this.settings) this.apply(this.settings)
@@ -450,7 +302,7 @@ export class Viewer {
     ;(this.ground.material as ShadowMaterial).opacity = s.dark ? 0.42 : 0.22
     this.key.castShadow = s.shadow && s.shade !== 'xray'
     this.key.intensity = 1.7 * s.light
-    if (this.bounds) this.bounds.group.visible = s.bounds
+    if (this.bounds) this.bounds.mesh.visible = s.bounds
     this.bgColors = s.bg === 'black' ? ['#000', '#000'] : s.bg === 'white' ? ['#fff', '#fff'] : s.bg === 'blueprint' ? ['#1c4b82', '#0f2d54'] : s.dark ? ['#30343b', '#16181b'] : ['#fbfbfc', '#d9dce1']
     this.applyEnv()
     this.scene.environmentIntensity = 0.62 * s.light
@@ -465,13 +317,12 @@ export class Viewer {
       if (s.sectionFlip) this.clip.set(ax, -at); else this.clip.set(ax.negate(), at)
       planes = [this.clip]
     }
-    const keep = this.bounds ? [this.bounds.front.material, this.bounds.back.material] : []
-    for (const m of this.mats) {
-      const want = keep.includes(m as any) ? null : planes
+    for (const m of this.parts.mats) {
+      const want = m === this.bounds?.mesh.material ? null : planes
       if (!!m.clippingPlanes !== !!want) m.needsUpdate = true
       m.clippingPlanes = want
     }
-    for (const l of [this.a, this.b]) l?.scene?.traverse((o) => { const m = (o as Mesh).material; for (const x of Array.isArray(m) ? m : m ? [m] : []) { if (!!x.clippingPlanes !== !!planes) x.needsUpdate = true; x.clippingPlanes = planes } })
+    for (const l of [this.a, this.b]) l?.model.scene?.traverse((o) => { const m = (o as Mesh).material; for (const x of Array.isArray(m) ? m : m ? [m] : []) { if (!!x.clippingPlanes !== !!planes) x.needsUpdate = true; x.clippingPlanes = planes } })
 
     clearInterval(this.blinkTimer)
     this.blinkOld = false
@@ -509,43 +360,44 @@ export class Viewer {
     const xray = s.shade === 'xray'
     const showBody = (l: Loaded | null, on: boolean) => {
       if (!l) return
-      const useScene = on && orig && !!l.scene
+      const useScene = on && orig && !!l.model.scene
       l.body.visible = on && !useScene
-      if (l.scene) l.scene.visible = useScene
-      l.edges.group.visible = on && s.edges && l.model.edges.length > 0
-      l.edges.front.material && ((l.edges.front.material as ShaderMaterial).uniforms.uWidth.value = s.edgeWidth)
-      ;(l.edges.front.material as ShaderMaterial).uniforms.uColor.value.set(xray ? (s.dark ? '#d6dbe4' : '#333a44') : '#0b0d10')
-      ;(l.edges.front.material as ShaderMaterial).uniforms.uOpacity.value = xray ? 0.5 : 0.8
-      this.bodyStyle(l.body.material as any, { xray, color: l.model.color ?? s.color })
+      if (l.model.scene) l.model.scene.visible = useScene
+      l.edges.mesh.visible = on && s.edges && l.edges.n > 0
+      l.edges.uniforms.uWidth.value = s.edgeWidth
+      l.edges.uniforms.uColor.value.set(xray ? (s.dark ? '#d6dbe4' : '#333a44') : '#0b0d10')
+      l.edges.uniforms.uOpacity.value = xray ? 0.5 : 0.8
+      this.parts.bodyStyle(l.body.material as any, { xray, color: l.model.color ?? s.color })
     }
     if (!sides || which === 'one') { showBody(b, true); showBody(a, false); return }
     const heat = s.mode === 'heat' ? (s.heatSigned ? 1 : 2) : 0
     this.u.uHeat.value = heat
+    this.u.uBare.value = layer === 'bare' && !s.topo ? 1 : 0
     const mix = which === 'mix'
     // Move vertices only if the mesh kept its structure; otherwise fade, because stray pairs would make spikes.
     const flows = this.flows()
     const morph = mix && s.mode === 'morph' && flows ? s.blend : 1
     const warp = mix && (s.mode === 'changes' || s.mode === 'heat') ? s.exaggerate : 1
     this.u.uWarp.value = warp
-    const useScene = orig && !mix && !!(which === 'old' ? a!.scene : b!.scene)
+    const useScene = orig && !mix && !!(which === 'old' ? a!.model.scene : b!.model.scene)
     showBody(a, useScene && which === 'old'); showBody(b, useScene && which === 'new')
     // Outline of the whole model; the changed places have their own edges on top.
     const outline = s.edges && warp === 1 && morph === 1
-    if (!useScene) { const o = which === 'old' || layer === 'old'; a!.edges.group.visible = outline && o; b!.edges.group.visible = outline && !o }
-    this.bodyStyle(b!.body.material as any, { xray, color: b!.model.color ?? s.color })
+    if (!useScene) { const o = which === 'old' || layer === 'old'; a!.edges.mesh.visible = outline && o && a!.edges.n > 0; b!.edges.mesh.visible = outline && !o && b!.edges.n > 0 }
+    this.parts.bodyStyle(b!.body.material as any, { xray, color: b!.model.color ?? s.color })
     const put = (set: SideSet, l: Loaded, old: boolean) => {
       const on = mix || (which === 'old') === old
       const mode = s.mode
       const solid = on && !useScene
       const color = l.model.color ?? s.color
-      set.group.visible = on
-      set.room.value = set.spacing ? (set.spacing / (2 * this.controls.dist * Math.tan((s.fov * Math.PI) / 360))) * this.h * this.u.uPx.value * 0.8 : 1e6
+      set.group.visible = set.over.visible = on
+      set.room.value = set.spacing ? (set.spacing / (2 * this.controls.dist * Math.tan((s.fov * Math.PI) / 360))) * this.canvas.height * 0.8 : 1e6
       set.same.visible = solid && (!mix || !old) && layer !== 'bare'
       // The changed part is cut finer than its neighbours, and rounding leaves pinholes along the joint.
       // The whole model just behind it closes them, as long as nothing is moved away from its place.
       const under = set.same.visible && !xray && warp === 1 && morph === 1 && layer !== 'old'
-      if (under) { set.same.visible = false; l.body.visible = true; this.bodyStyle(l.body.material as any, { color, back: true }) }
-      this.bodyStyle(set.same.material as any, { xray, color })
+      if (under) { set.same.visible = false; l.body.visible = true; this.parts.bodyStyle(l.body.material as any, { color, back: true }) }
+      this.parts.bodyStyle(set.same.material as any, { xray, color })
       let changed = solid, tint = 0
       if (mix) {
         changed = solid && (layer === 'old' ? old : !old)
@@ -553,37 +405,22 @@ export class Viewer {
       }
       set.changed.visible = changed
       const pal = PALETTES[s.palette]
-      this.bodyStyle(set.changed.material as any, { xray, color, tint: tint ? (old ? pal.del : pal.add) : undefined, tintAmt: tint })
+      this.parts.bodyStyle(set.changed.material as any, { xray, color, tint: tint ? (old ? pal.del : pal.add) : undefined, tintAmt: tint })
       const cu = (set.changed.material as any).u as U
       cu.uShared.value = mix && (mode === 'morph' || mode === 'overlay') ? 1 : 0
       cu.uMorph.value = old ? (mode === 'morph' && flows ? s.blend : 0) : morph
       const ghost = solid && mix && old && (mode === 'changes') && s.ghost && warp === 1
       set.ghost.visible = ghost
-      this.bodyStyle(set.ghost.material as any, { color, xray: false })
+      this.parts.bodyStyle(set.ghost.material as any, { color, xray: false })
       const lines = mode !== 'blink' && !(mix && mode === 'morph') && !(mode === 'overlay')
       const oldLines = !old || !mix || (mode === 'changes' && s.ghost && warp === 1)
-      set.edges.group.visible = on && lines && oldLines && s.diffEdges && set.edges.front.geometry.getAttribute('iA') != null && (set.edges.front.geometry as InstancedBufferGeometry).instanceCount > 0
-      set.points.visible = on && lines && oldLines && s.diffPoints && !(old && mix)
-      set.pointsHid.visible = set.points.visible && s.xrayChanges
-      set.edges.back.visible = s.xrayChanges
-      set.travel.group.visible = on && mix && !old && s.travel && (mode === 'changes' || mode === 'heat' || mode === 'morph') && (set.travel.front.geometry as InstancedBufferGeometry).instanceCount > 0
-      set.travel.back.visible = s.xrayChanges
-      for (const m of [set.edges.front, set.edges.back, set.points, set.pointsHid]) (m.material as ShaderMaterial).uniforms.uMorph.value = old ? 0 : morph
+      this.parts.showLines(set, {
+        edges: lines && oldLines && s.diffEdges, points: lines && oldLines && s.diffPoints && !(old && mix), behind: s.xrayChanges, fine: s.diffPoints || s.topo,
+        travel: mix && !old && s.travel && (mode === 'changes' || mode === 'heat' || mode === 'morph'),
+      })
+      set.edges.uniforms.uMorph.value = (set.points.material as ShaderMaterial).uniforms.uMorph.value = old ? 0 : morph
     }
     put(sides.a, a!, true); put(sides.b, b!, false)
-  }
-
-  private bodyStyle(m: MeshStandardMaterial & { u: U }, o: { xray?: boolean; back?: boolean; color: string; tint?: string; tintAmt?: number }) {
-    m.color.set(o.color)
-    const g = m.u.uGhost.value > 0
-    const x = !!o.xray && !g
-    m.u.uXray.value = x ? 1 : 0
-    m.u.uSideAmt.value = o.tintAmt ?? 0
-    if (o.tint) m.u.uSideTint.value.set(o.tint)
-    const t = x || g
-    if (m.transparent !== t) { m.transparent = t; m.needsUpdate = true }
-    m.depthWrite = !t
-    m.polygonOffset = true; m.polygonOffsetFactor = o.back ? 1.6 : 0.6; m.polygonOffsetUnits = o.back ? 4 : 1
   }
 
   // ---- Drawing -----------------------------------------------------------
@@ -610,16 +447,19 @@ export class Viewer {
     }
     const dt = Math.min(0.05, gap / 1000 || 0.016)
     this.last = t
-    const moving = this.controls.tick(dt)
-    this.moving = moving || (this.controls.busy && this.dirty)
-    if (moving || this.dirty) this.samples = 0
+    const turning = this.controls.tick(dt), changed = this.dirty || turning
+    if (turning || (this.dirty && this.controls.busy)) this.movedAt = t
+    this.moving = t - this.movedAt < SETTLE
     this.dirty = false
     if (!this.settings) return
+    // Nothing new to draw yet, but the full picture is due once the view has come to rest.
+    if (this.moving && !changed) { this.running = false; this.raf = requestAnimationFrame(this.loop); return }
+    if (changed) this.samples = 0
     this.draw()
     this.fence()
     const want = this.wanted()
-    this.onSamples(this.samples, want)
-    this.running = moving || this.samples < want
+    if (!this.moving) this.onSamples(this.samples, want)
+    this.running = this.moving || this.samples < want
     if (this.running) this.raf = requestAnimationFrame(this.loop)
   }
 
@@ -650,10 +490,12 @@ export class Viewer {
     return Math.max(1, s.samples)
   }
 
-  private target(w: number, h: number) {
+  private target(w: number, h: number, exact: boolean) {
     const s = this.settings
     const msaa = Math.min(s.msaa, this.r.capabilities.maxSamples)
-    const key = `${w}x${h}@${msaa}`
+    // Half floats are enough to average a few pictures, and twice as fast.
+    const type = exact && s.samples > 8 ? FloatType : HalfFloatType, filter = exact ? NearestFilter : LinearFilter
+    const key = `${w}x${h}@${msaa},${type},${filter}`
     if (key === this.rtKey) return
     this.samples = 0
     // The buffers of the last size are kept, because moving and resting may use different sizes.
@@ -668,7 +510,7 @@ export class Viewer {
     this.rt = new WebGLRenderTarget(w, h, { type: HalfFloatType, format: RGBAFormat, samples: msaa, depthTexture, depthBuffer: true })
     const plain = { minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: false } as const
     this.aoRT = new WebGLRenderTarget(w, h, plain)
-    this.acc = [0, 1].map(() => new WebGLRenderTarget(w, h, { ...plain, type: FloatType })) as any
+    this.acc = [0, 1].map(() => new WebGLRenderTarget(w, h, { ...plain, type, minFilter: filter, magFilter: filter })) as any
   }
 
   private pass(m: ShaderMaterial, to: WebGLRenderTarget | null) {
@@ -678,7 +520,7 @@ export class Viewer {
   }
 
   /** Side by side is one above the other where the picture is taller than wide. */
-  get stacked() { const el = this.canvas.parentElement!; return el.clientHeight > el.clientWidth }
+  get stacked() { return this.size.h > this.size.w }
 
   private views(): { rect: [number, number, number, number]; full: [number, number, number, number]; which: 'one' | 'old' | 'new' | 'mix' }[] {
     const F: [number, number, number, number] = [0, 0, 1, 1]
@@ -694,24 +536,42 @@ export class Viewer {
 
   private spare: { key: string; rt: WebGLRenderTarget; ao: WebGLRenderTarget; acc: [WebGLRenderTarget, WebGLRenderTarget] } | null = null
   private moving = false
+  private movedAt = -Infinity
+  /** The last frame went to the screen without being kept to refine it. */
+  private direct = false
   /** Resolution while moving, compared with a still picture. Lowered only on computers that need it. */
   private cheap = 1
   private slow = 0
 
+  /** The picture of the lines, always at the resolution of the screen. */
+  private lineTarget(i: number, w: number, h: number) {
+    const t = (this.lines[i] ??= new WebGLRenderTarget(w, h, { minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: false }))
+    if (t.width !== w || t.height !== h) t.setSize(w, h)
+    return t
+  }
+
   draw(opt: { w?: number; h?: number; clear?: boolean } = {}) {
-    const s = this.settings, el = this.canvas.parentElement!
-    const dpr = Math.min(window.devicePixelRatio || 1, 3)
-    const cw = opt.w ? opt.w / dpr : el.clientWidth, ch = opt.h ? opt.h / dpr : el.clientHeight
-    if (!cw || !ch) return
-    if (cw !== this.w || ch !== this.h || this.r.getPixelRatio() !== dpr) { this.w = cw; this.h = ch; this.r.setPixelRatio(dpr); this.r.setSize(cw, ch, false) }
+    const s = this.settings, r = this.r, saving = !!opt.w
+    const { w: cw, h: ch, pw, ph } = this.size
+    const LW = opt.w ?? pw, LH = opt.h ?? ph
+    if (!LW || !LH) return
+    if (this.canvas.width !== LW || this.canvas.height !== LH) r.setSize(LW, LH, false)
     // While the camera moves, very dense screens can drop to a cheaper scale; still frames are always full.
-    const scale = s.scale * (this.moving && !opt.w ? this.cheap : 1)
-    const W = Math.max(2, Math.round(cw * dpr * scale)), H = Math.max(2, Math.round(ch * dpr * scale))
-    this.target(W, H)
-    const rt = this.rt!, r = this.r
-    this.u.uPx.value = dpr * scale
+    const scale = s.scale * (this.moving && !saving ? this.cheap : 1)
+    const W = Math.max(2, Math.round(LW * scale)), H = Math.max(2, Math.round(LH * scale))
+    this.target(W, H, W === LW && H === LH)
+    const rt = this.rt!
+    // A saved picture that is twice as large has lines twice as wide.
+    const px = Math.min(devicePixelRatio || 1, MAX_DPR) * (LW / (pw || LW))
+    // Only the views that blend two pictures are drawn twice.
+    const views = this.views()
+    const layers = this.sides ? this.layers(views[0].which) : [['all', 1] as [Layer, number]]
+    const ao = s.ao > 0 && !(this.cheap < 1 && this.moving && !saving) && s.shade !== 'xray' && s.shade !== 'normals' && s.shade !== 'flat'
+    // A moving picture is replaced at once, so skip the steps that only serve to refine a still one.
+    const direct = this.moving && !saving && !ao && layers.length === 1
+    if (direct || this.direct) this.samples = 0
+    this.direct = direct
     const n = this.samples
-    this.u.uFrame.value = n
     // Later samples move the light a little, which turns hard shadow borders soft.
     const L = this.keyDir.clone().applyAxisAngle(new Vector3(0, 1, 0), (s.envRot * Math.PI) / 180)
     if (n > 0 && this.key.castShadow && n % 2 === 0) {
@@ -722,40 +582,53 @@ export class Viewer {
     this.key.position.copy(this.center).addScaledVector(L.normalize(), this.radius * 4.5)
     this.key.updateMatrixWorld()
 
-    // Only the views that blend two pictures are drawn twice.
-    const layers = this.sides ? this.layers(this.views()[0].which) : [['all', 1] as [Layer, number]]
+    const shares = this.final.uniforms.uLines.value as Vector2
+    if (!n) shares.set(0, 0)
     let share = 0
-    for (const [layer, part] of layers) {
+    for (const [at, [layer, part]] of layers.entries()) {
       share += part
-      r.setRenderTarget(rt)
       rt.scissorTest = false
       rt.viewport.set(0, 0, W, H)
       r.setRenderTarget(rt)
       r.clear(true, true, true)
       const jx = n ? halton(n, 2) - 0.5 : 0, jy = n ? halton(n, 3) - 0.5 : 0
-      const cams: { cam: Camera; full: number[]; rect: number[] }[] = []
-      for (const v of this.views()) {
+      const cams: { cam: Camera; full: number[]; rect: Rect }[] = []
+      let clean = false
+      for (const v of views) {
         this.compose(v.which, layer)
-        const vw = Math.round(v.full[2] * W), vh = Math.round(v.full[3] * H), vx = Math.round(v.full[0] * W), vy = Math.round(v.full[1] * H)
-        this.controls.update(vw / vh)
+        const place = (r: Rect, w: number, h: number): Rect => { const x = Math.round(r[0] * w), y = Math.round(r[1] * h); return [x, y, Math.round((r[0] + r[2]) * w) - x, Math.round((r[1] + r[3]) * h) - y] }
+        const full = place(v.full, W, H), rect = place(v.rect, W, H)
+        this.controls.update(full[2] / full[3])
+        if (!rect[2] || !rect[3]) continue
         const cam = this.controls.camera.clone() as any
-        cam.setViewOffset(vw, vh, jx, jy, vw, vh)
+        cam.setViewOffset(full[2], full[3], jx, jy, full[2], full[3])
         cam.updateProjectionMatrix(); cam.updateMatrixWorld()
-        this.u.uRes.value.set(vw, vh)
-        const x0 = Math.round(v.rect[0] * W), x1 = Math.round((v.rect[0] + v.rect[2]) * W), y0 = Math.round(v.rect[1] * H), y1 = Math.round((v.rect[1] + v.rect[3]) * H)
-        if (x1 <= x0) continue
-        rt.viewport.set(vx, vy, vw, vh)
-        rt.scissor.set(x0, y0, x1 - x0, y1 - y0); rt.scissorTest = true
+        this.u.uPx.value = px * scale
+        rt.viewport.set(...full)
+        rt.scissor.set(...rect); rt.scissorTest = true
         r.setRenderTarget(rt)
         r.render(this.scene, cam)
+        // Lines need no refining, so the first picture's lines stay.
+        if (!n && this.anyLines()) {
+          const to = this.lineTarget(at, LW, LH), whole = place(v.full, LW, LH)
+          if (!clean) { to.scissorTest = false; r.setRenderTarget(to); r.clear(true, false, false); clean = true }
+          this.u.uPx.value = px
+          this.parts.look(cam, rt.depthTexture, full, whole)
+          to.viewport.set(...whole)
+          to.scissor.set(...place(v.rect, LW, LH)); to.scissorTest = true
+          r.setRenderTarget(to)
+          r.render(this.over, cam)
+          this.final.uniforms[at ? 'tLines2' : 'tLines'].value = to.texture
+          shares.setComponent(at, part)
+        }
         // The second view shows other objects, so it needs its own shadows.
-        if (this.sides && this.key.castShadow) r.shadowMap.needsUpdate = this.views().length > 1 || layers.length > 1
-        cams.push({ cam, full: [vx / W, vy / H, vw / W, vh / H], rect: [x0, y0, x1 - x0, y1 - y0] })
+        if (this.sides && this.key.castShadow) r.shadowMap.needsUpdate = views.length > 1 || layers.length > 1
+        cams.push({ cam, full: [full[0] / W, full[1] / H, full[2] / W, full[3] / H], rect })
       }
       rt.scissorTest = false
       rt.viewport.set(0, 0, W, H)
+      if (direct) break
 
-      const ao = s.ao > 0 && !(this.cheap < 1 && this.moving && !opt.w) && s.shade !== 'xray' && s.shade !== 'normals' && s.shade !== 'flat'
       if (ao) {
         const A = this.ao.uniforms
         A.tDepth.value = rt.depthTexture
@@ -764,7 +637,7 @@ export class Viewer {
         this.aoRT.scissorTest = true
         for (const c of cams) {
           A.uRect.value.fromArray(c.full); A.uProj.value.copy((c.cam as any).projectionMatrix); A.uInv.value.copy((c.cam as any).projectionMatrixInverse)
-          this.aoRT.scissor.set(c.rect[0], c.rect[1], c.rect[2], c.rect[3])
+          this.aoRT.scissor.set(...c.rect)
           this.pass(this.ao, this.aoRT)
         }
         this.aoRT.scissorTest = false
@@ -778,15 +651,18 @@ export class Viewer {
     this.samples = n + 1
 
     const f = this.final.uniforms
-    f.tColor.value = this.acc[0].texture
+    f.tColor.value = direct ? rt.texture : this.acc[0].texture
     f.uBgA.value.set(this.bgColors[0]).convertLinearToSRGB(); f.uBgB.value.set(this.bgColors[1]).convertLinearToSRGB()
     f.uExposure.value = s.exposure; f.uTone.value = { neutral: 0, aces: 1, agx: 2, none: 3 }[s.tone]
-    f.uClear.value = opt.clear ? 1 : 0; f.uPx.value = dpr; f.uRes.value.set(W, H)
-    this.acc[0].texture.minFilter = this.acc[0].texture.magFilter = scale === 1 ? NearestFilter : 1006 as any
-    r.setRenderTarget(null)
+    f.uClear.value = opt.clear ? 1 : 0
     this.pass(this.final, null)
     this.controls.update(cw / ch)
-    if (!opt.w) this.onFrame()
+    if (!saving) this.onFrame()
+  }
+
+  private anyLines() {
+    const on = (o: Object3D): boolean => o.visible && (o.children.length ? o.children.some(on) : o !== this.overRoot)
+    return on(this.over)
   }
 
   /** Render the current view to a PNG at any size. */
@@ -795,6 +671,7 @@ export class Viewer {
     const keep = this.settings
     this.settings = { ...keep, scale: 1, samples: 32 }
     this.samples = 0
+    this.moving = false
     let blob: Blob
     try {
       for (let i = 0; i < 32; i++) this.draw({ w, h, clear })
@@ -807,128 +684,6 @@ export class Viewer {
       this.invalidate()
     }
     return blob!
-  }
-
-  // ---- Thumbnails ----------------------------------------------------------
-
-  private thumbRT: WebGLRenderTarget | null = null
-
-  /** Draw a model, with what it changed, into a small picture. Does not disturb the main view. */
-  async thumbnail(m: Model, prev: Model | null, d: DiffResult | null, regs: Region[], w = 560, h = 350): Promise<Blob> {
-    const l = this.load(m)
-    let old: Loaded | null = null, set: { a: SideSet; b: SideSet } | null = null
-    if (prev && d && !d.identical) { old = this.load(prev); set = { a: this.side(old, d.a, true), b: this.side(l, d.b, false) } }
-    const tmp = new Group()
-    const root = new Group()
-    root.rotation.x = m.up === 'z' ? -Math.PI / 2 : 0
-    for (const x of [l, old]) if (x) root.add(x.group)
-    if (set) root.add(set.a.group, set.b.group)
-    tmp.add(root)
-    // Build the shaders first and let the main view go on meanwhile.
-    let leave = this.stageThumb(m, l, old, set, d, regs, tmp, root, w, h)
-    this.r.setRenderTarget(this.thumbRT)
-    const ready = this.r.compileAsync(tmp, leave.cam, this.scene)
-    this.r.setRenderTarget(null)
-    leave.undo()
-    await ready
-    await this.quiet()
-    leave = this.stageThumb(m, l, old, set, d, regs, tmp, root, w, h)
-    let done: Promise<unknown>, out: WebGLRenderTarget
-    const px = new Uint8Array(w * h * 4)
-    try {
-      out = new WebGLRenderTarget(w, h, { depthBuffer: false })
-      this.r.setRenderTarget(this.thumbRT); this.r.clear()
-      this.r.render(this.scene, leave.cam)
-      const f = this.final.uniforms, before = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value]))
-      f.tColor.value = this.thumbRT!.texture; f.uClear.value = 1; f.uExposure.value = 1.05; f.uTone.value = 0
-      this.pass(this.final, out)
-      for (const k in before) f[k].value = before[k]
-      // Started here, awaited after the scene is back to normal, so the main view never shows any of this.
-      done = this.r.readRenderTargetPixelsAsync(out, 0, 0, w, h, px)
-      this.r.setRenderTarget(null)
-    } finally {
-      leave.undo()
-      if (set) for (const s of [set.a, set.b]) {
-        s.same.geometry.setIndex(null); s.same.geometry.dispose(); s.changed.geometry.dispose(); s.points.geometry.dispose()
-        for (const x of [s.same, s.changed, s.ghost, s.points, s.pointsHid]) this.drop(x.material as Material)
-        s.edges.dispose(); s.travel.dispose()
-      }
-      for (const x of [l, old]) if (x) { x.body.geometry.dispose(); this.drop(x.body.material as Material); x.edges.dispose(); if (x.scene) x.group.remove(x.scene) }
-      this.invalidate(true)
-    }
-    await done
-    out.dispose()
-    const cv = new OffscreenCanvas(w, h), g = cv.getContext('2d')!, img = g.createImageData(w, h)
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4, j = ((h - 1 - y) * w + x) * 4, al = px[j + 3]
-      // The shader wrote premultiplied colour; canvas data is straight.
-      for (let k = 0; k < 3; k++) img.data[i + k] = al ? Math.min(255, (px[j + k] * 255) / al) : 0
-      img.data[i + 3] = al
-    }
-    g.putImageData(img, 0, 0)
-    return cv.convertToBlob({ type: 'image/webp', quality: 0.9 })
-  }
-
-  /** Put a thumbnail's objects, light and settings in place of the main view's. Call undo before anything else is drawn. */
-  private stageThumb(m: Model, l: Loaded, old: Loaded | null, set: { a: SideSet; b: SideSet } | null, d: DiffResult | null, regs: Region[], tmp: Group, root: Group, w: number, h: number) {
-    const keep = { ...this.u }
-    const saved = Object.fromEntries(Object.entries(this.u).map(([k, v]) => [k, v.value]))
-    const hidden = this.root.visible
-    this.scene.add(tmp)
-    this.root.visible = false
-    const vis = [this.grid.visible, this.ground.visible, this.bounds?.group.visible]
-    this.grid.visible = this.ground.visible = false
-    if (this.bounds) this.bounds.group.visible = false
-    const cast = this.key.castShadow
-    this.key.castShadow = false
-    const intensity = this.key.intensity
-    this.key.intensity = 1.7
-    const u = this.u
-    const tol = d ? noiseFloor(d) : 0
-    u.uTol.value = tol; u.uRange.value = Math.max(d?.maxDev ?? 1, tol * 2); u.uHeat.value = 0; u.uWarp.value = 1; u.uShade.value = 0; u.uFlat.value = this.settings.smooth ? 0 : 1
-    u.uWire.value = 0; u.uTopo.value = 0; u.uFine.value = 0; u.uSectionOn.value = 0; u.uPx.value = 1; u.uRes.value.set(w, h); u.uFrame.value = 0
-    const color = '#b4bac4'
-    this.bodyStyle(l.body.material as any, { color })
-    if (l.scene) l.scene.visible = false
-    if (old) { old.group.visible = false }
-    if (set) {
-      l.body.visible = false
-      for (const s of [set.a, set.b]) { this.bodyStyle(s.same.material as any, { color }); this.bodyStyle(s.changed.material as any, { color }); this.bodyStyle(s.ghost.material as any, { color }); s.pointsHid.visible = s.points.visible = false }
-      set.a.same.visible = set.a.changed.visible = false; set.b.ghost.visible = false
-      for (const s of [set.a, set.b]) s.travel.group.visible = s.edges.back.visible = false
-    }
-    ;(l.edges.front.material as ShaderMaterial).uniforms.uOpacity.value = 0.65
-    root.updateMatrixWorld(true)
-    if (set) for (const x of [set.a, set.b]) x.room.value = x.spacing ? 2 : 1e6
-    const c = new Controls(document.createElement('div'))
-    const { min, max } = m.stats
-    const lo = new Vector3(...min), hi = new Vector3(...max)
-    c.radius = Math.max(lo.distanceTo(hi) / 2, 1e-6)
-    c.target.copy(lo).add(hi).multiplyScalar(0.5).applyMatrix4(root.matrixWorld); c.home.copy(c.target)
-    c.fov = 26; c.az = 0.72; c.el = 0.5
-    // Turn to the side where the largest change is.
-    if (regs[0]) {
-      const p = new Vector3(...regs[0].center).applyMatrix4(root.matrixWorld).sub(c.target)
-      if (Math.hypot(p.x, p.z) > c.radius * 0.2) { const a = Math.atan2(p.x, p.z); c.az = Math.round((a - 0.72) / (Math.PI / 2)) * (Math.PI / 2) + 0.72 }
-      if (p.y < -c.radius * 0.3 && regs[0].kind === 'added') c.el = -0.35
-    }
-    c.dist = c.fitDist(c.radius, w / h) * 0.74
-    c.update(w / h)
-    this.key.position.copy(c.target).addScaledVector(this.keyDir, c.radius * 4); this.key.target.position.copy(c.target)
-    this.key.updateMatrixWorld(); this.key.target.updateMatrixWorld()
-    u.uSpan.value = c.radius
-    if (!this.thumbRT) this.thumbRT = new WebGLRenderTarget(w, h, { type: HalfFloatType, samples: 4 })
-    return {
-      cam: c.persp,
-      undo: () => {
-        this.scene.remove(tmp)
-        for (const k in saved) keep[k].value = saved[k]
-        this.root.visible = hidden
-        ;[this.grid.visible, this.ground.visible] = vis as [boolean, boolean]
-        if (this.bounds) this.bounds.group.visible = !!vis[2]
-        this.key.castShadow = cast; this.key.intensity = intensity; this.key.target.position.copy(this.center); this.key.target.updateMatrixWorld()
-      },
-    }
   }
 
   /** How much wider or narrower one of the two halves is than the whole picture. */
@@ -961,8 +716,7 @@ export class Viewer {
   /** CSS pixel position of a world point, relative to the canvas. */
   project(p: Vector3): { x: number; y: number; front: boolean } {
     const v = p.clone().project(this.controls.camera)
-    const el = this.canvas
-    return { x: (v.x * 0.5 + 0.5) * el.clientWidth, y: (0.5 - v.y * 0.5) * el.clientHeight, front: v.z < 1 && v.z > -1 }
+    return { x: (v.x * 0.5 + 0.5) * this.size.w, y: (0.5 - v.y * 0.5) * this.size.h, front: v.z < 1 && v.z > -1 }
   }
 
   /** The part of the screen that shows the picture under a point: all of it, or one half when side by side. */
@@ -1022,29 +776,3 @@ export class Viewer {
 
 function halton(i: number, b: number) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b) } return r }
 
-/** Photo-studio style light rooms, built from soft panels instead of image files. */
-function environment(kind: ViewSettings['env']): Scene {
-  const s = new Scene()
-  const P = {
-    studio: { top: '#aab4c4', mid: '#5b636f', low: '#2a2d33', k: 0.8 },
-    soft: { top: '#ffffff', mid: '#d5dae2', low: '#9aa0a8', k: 0.95 },
-    contrast: { top: '#20242b', mid: '#0d0f12', low: '#050506', k: 0.7 },
-    daylight: { top: '#5d95e8', mid: '#dfe9f5', low: '#6f685c', k: 1.25 },
-  }[kind]
-  const sky = new Mesh(new BoxGeometry(40, 40, 40), new ShaderMaterial({
-    side: BackSide, depthWrite: false,
-    uniforms: { a: { value: lin(P.top) }, b: { value: lin(P.mid) }, c: { value: lin(P.low) }, k: { value: P.k } },
-    vertexShader: 'varying vec3 d; void main(){ d=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-    fragmentShader: 'varying vec3 d; uniform vec3 a,b,c; uniform float k; void main(){ float y=normalize(d).y; gl_FragColor=vec4((y>0.?mix(b,a,pow(y,.6)):mix(b,c,pow(-y,.45)))*k,1.); }',
-  }))
-  s.add(sky)
-  const panel = (x: number, y: number, z: number, w: number, h: number, i: number, c = '#fff') => {
-    const m = new Mesh(new PlaneGeometry(w, h), new MeshBasicMaterial({ color: new Color(c).multiplyScalar(i), side: FrontSide }))
-    m.position.set(x, y, z); m.lookAt(0, 0, 0); s.add(m)
-  }
-  if (kind === 'studio') { panel(-8, 9, 6, 9, 6, 9); panel(10, 4, 4, 3, 9, 5, '#dbe7ff'); panel(0, 5, -11, 12, 3, 4, '#fff1dd'); panel(0, 12, 0, 6, 6, 5) }
-  if (kind === 'soft') { panel(0, 12, 0, 16, 16, 2.2); panel(-10, 5, 6, 10, 10, 1.6) }
-  if (kind === 'contrast') { panel(-9, 6, 5, 1.6, 12, 26); panel(10, 3, -3, 1.4, 12, 20, '#cfe0ff'); panel(0, 11, -4, 12, 1.2, 14) }
-  if (kind === 'daylight') panel(-7, 12, 7, 2.4, 2.4, 60, '#fff0d6')
-  return s
-}

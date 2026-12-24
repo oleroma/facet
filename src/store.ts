@@ -4,6 +4,7 @@ import { Matrix4, Group, Vector3 } from 'three'
 import { host, type History, type Repo, type RepoModels, type Revision } from './host'
 import { files, MODEL, onGitHub, placeOf, refName } from './github'
 import { addressIn } from './tree'
+import * as thumbs from './thumbs'
 import { attachBVH, disposeModel, loadModel, materialChanges } from './engine/load'
 import { Pipe } from './engine/pool'
 import type { Model } from './engine/model'
@@ -16,8 +17,8 @@ export const base = (p: string) => p.split(/[\\/]/).pop()!
 export const sideName = (id: string) => (id === WORK ? currentName() : revisions.value.find((r) => r.hash === id)?.hash.slice(0, 7) ?? (onGitHub(id) ? refName(placeOf(id).ref) : base(id)))
 const currentName = () => (onGitHub(file.value ?? '') ? refName(placeOf(file.value!).ref) : 'Current file')
 
-/** What a comparison needs and nothing else. It is also the fastest to draw: one pass, no shadows. */
-export const CLEAN = { msaa: 4, samples: 1, scale: 1, ao: 0, shadow: false, diffPoints: false, travel: false, pins: false, xrayChanges: false }
+/** What a comparison needs and nothing else. It is also the fastest to draw: no shadows, and a few passes once the view is still. */
+export const CLEAN = { msaa: 4, samples: 8, scale: 1, ao: 0, shadow: false, diffPoints: false, travel: false, pins: false, xrayChanges: false }
 export const DETAILED = { msaa: 4, samples: 24, scale: 1, ao: 0.7, shadow: true, diffPoints: true, travel: true, pins: true, xrayChanges: true }
 
 export const DEFAULTS: ViewSettings = {
@@ -30,12 +31,14 @@ export const DEFAULTS: ViewSettings = {
 /** Reset with each file; the rest is remembered between sessions. */
 const TRANSIENT: (keyof ViewSettings)[] = ['section', 'sectionAt', 'sectionFlip', 'tol', 'range', 'exaggerate', 'blend', 'fade', 'mode', 'bounds', 'backfaces', 'wire']
 
-const LOOK = 2
+const LOOK = 3
 const saved = (() => {
   try {
     const s = JSON.parse(localStorage.getItem('view') ?? '{}')
     // Settings kept by a version from before the clean look would bring the old one back.
-    if (s.look !== LOOK) for (const k in CLEAN) delete s[k]
+    if (!(s.look >= 2)) for (const k in CLEAN) delete s[k]
+    // Until 3, the clean look did not refine a still picture.
+    if (s.look === 2 && s.samples === 1) delete s.samples
     delete s.look
     return s
   } catch { return {} }
@@ -84,14 +87,11 @@ export const tree = signal<RepoModels | null>(null)
 export const treeAt = computed(() => tree.value?.paths.find((p) => addressIn(tree.value!.root, p) === file.value) ?? repo.value?.rel)
 export const siblings = signal<string[]>([])
 export const comparing = computed(() => !!diff.value)
-export const thumbs = signal<Record<string, Thumb>>({})
-export interface Thumb { url?: string; add: number; del: number; moved: number; places: number; kind: 'first' | 'same' | 'topo' | 'changed' | 'skipped' | 'failed'; note?: string }
 
 export let viewer: Viewer
-export const setViewer = (v: Viewer) => { viewer = v; effect(() => v.apply(settings.value)) }
+export const setViewer = (v: Viewer) => { viewer = v; thumbs.setOccupied(() => v.controls.busy || !!busy.peek()); effect(() => v.apply(settings.value)) }
 
 const main = new Pipe()
-let bg: Pipe | null = null
 
 let toastTimer = 0
 export function say(text: string, bad = false) {
@@ -143,7 +143,7 @@ export async function openFile(path: string, reload = false) {
       model.value = m
       newId.value = WORK
       if (!reload) {
-        repo.value = null; revisions.value = []; dirty.value = false; thumbs.value = {}; queue.length = 0
+        repo.value = null; revisions.value = []; dirty.value = false; thumbs.clearThumbs()
         set({ section: 'off', sectionAt: 0.5, wire: false, shade: m.textured ? 'original' : settings.value.shade === 'original' ? 'studio' : settings.value.shade })
       }
     })
@@ -322,73 +322,19 @@ export function measureAt(p: Vector3, on: Model): number | null {
 
 // ---- Thumbnails ----------------------------------------------------------------
 
-const queue: number[] = []
-let working = false
-const THUMB_LIMIT = 80 * 1024 * 1024
-/** Versions on GitHub have to be downloaded first. */
-const REMOTE_THUMB_LIMIT = 20 * 1024 * 1024
-
-/** Ask for the picture of a revision; called when its card scrolls into view. */
+/** Ask for the picture of a revision; called when its card comes near the screen. */
 export function wantThumb(i: number) {
-  const r = revisions.value[i]
-  if (!r || thumbs.value[r.hash] || queue.includes(i)) return
-  queue.push(i)
-  if (!working) work()
+  const l = revisions.value
+  if (l[i]) thumbs.wantThumb(repo.value!.root, l[i], l[i + 1], settings.value.smooth)
 }
 
-async function work() {
-  working = true
-  const my = ticket
-  bg ??= new Pipe()
-  const held = new Map<string, Model>()
-  while (queue.length && my === ticket) {
-    // Let the person's own request go first.
-    while (busy.value) await new Promise((r) => setTimeout(r, 80))
-    await viewer.quiet()
-    const i = queue.shift()!
-    const r = revisions.value[i], prev: Revision | undefined = revisions.value[i + 1]
-    if (!r) continue
-    const put = (t: Thumb) => { if (my === ticket) thumbs.value = { ...thumbs.value, [r.hash]: t } }
-    const key = `t5${settings.value.smooth ? 's' : ''}-${r.blob}-${prev?.blob.slice(0, 16) ?? 'first'}`
-    try {
-      const [img, meta] = await Promise.all([host.cacheGet(key + '.webp'), host.cacheGet(key + '.json')])
-      if (img && meta) { put({ ...JSON.parse(new TextDecoder().decode(meta)), url: URL.createObjectURL(new Blob([img as BlobPart], { type: 'image/webp' })) }); continue }
-      const limit = onGitHub(file.value ?? '') ? REMOTE_THUMB_LIMIT : THUMB_LIMIT
-      if (r.size > limit) { put({ add: 0, del: 0, moved: 0, places: 0, kind: 'skipped', note: 'Large file. Select it to load.' }); continue }
-      const root = repo.value!.root
-      const get = async (x: Revision) => {
-        let m = held.get(x.blob)
-        if (!m) { await viewer.quiet(); m = await loadModel(bg!, { key: x.blob, name: base(x.path), data: await files.blob(root, x.blob), sibling: (rel) => files.blobSibling(root, x.hash, x.path, rel), lite: true }); held.set(x.blob, m) }
-        return m
-      }
-      const m = await get(r)
-      let d: DiffResult | null = null, p: Model | null = null, places: Region[] = []
-      if (prev && prev.size <= limit) {
-        try {
-          p = await get(prev)
-          d = await bg.call<DiffResult>('diff', { a: p.key, b: m.key, tol: Math.hypot(...m.stats.size) * 1e-5, budget: 30_000 })
-          await viewer.quiet()
-          places = findRegions(d, noiseFloor(d))
-        } catch { p = null; d = null /* the older version may not load; show this one alone */ }
-      }
-      if (my !== ticket) break
-      const blob = await viewer.thumbnail(m, p, d, places)
-      const t: Thumb = {
-        add: d?.shown.added ?? 0, del: d?.shown.removed ?? 0, moved: d?.shown.moved ?? 0, places: places.length,
-        kind: !prev ? 'first' : !d ? 'failed' : d.identical ? 'same' : places.length ? 'changed' : 'topo',
-      }
-      const data = new Uint8Array(await blob.arrayBuffer())
-      host.cachePut(key + '.webp', data).then(() => host.cachePut(key + '.json', new TextEncoder().encode(JSON.stringify(t)))).catch(() => {})
-      put({ ...t, url: URL.createObjectURL(blob) })
-    } catch (e) {
-      put({ add: 0, del: 0, moved: 0, places: 0, kind: 'failed', note: clean(e) })
-    }
-    // Only neighbours are reused, so two or three models are enough.
-    while (held.size > 3) { const k = held.keys().next().value!; disposeModel(held.get(k)!); held.delete(k) }
-  }
-  for (const m of held.values()) disposeModel(m)
-  working = false
-  if (queue.length) work()
+/** Have the pictures of every version of every model in this repository ready before they are needed. */
+export function prepareRepo() {
+  const t = tree.value
+  if (!t || onGitHub(t.root)) return
+  // The open model first: its versions are the most likely to be looked at next.
+  const at = treeAt.value
+  thumbs.prepareRepo(t.root, at ? [at, ...t.paths.filter((p) => p !== at)] : t.paths, settings.value.smooth)
 }
 
 // ---- Pictures --------------------------------------------------------------------

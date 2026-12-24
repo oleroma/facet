@@ -11,7 +11,7 @@
 //      flat face shows as no change at all.
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
-import { EdgeMap, Features, hash3, properFace, shells, sliverSize, tableSize, type Topo } from './mesh'
+import { EdgeMap, Features, hash3, properFace, shells, sliverSize, tableSize, UnionFind, type Topo } from './mesh'
 
 export const KIND = { fresh: 0, moved: 1, topo: 2 } as const
 
@@ -44,6 +44,9 @@ export interface Counts {
   vSame: number; vMoved: number; vAdded: number; vRemoved: number
   fSame: number; fMoved: number; fAdded: number; fRemoved: number
 }
+
+/** Cosine of the largest angle between two triangles that look like one flat surface. */
+const FLAT = 0.999
 
 export interface DiffResult {
   a: Side
@@ -583,6 +586,12 @@ export function diff(A: Topo, B: Topo, nrmA: Int16Array, nrmB: Int16Array, opt: 
   }
 }
 
+/** Does the surface go straight on over this edge? */
+function isFlat(t: Topo, h: number) {
+  const o = t.twin[h], f = Math.floor(h / 3) * 3, g = Math.floor(o / 3) * 3
+  return o >= 0 && t.faceN[f] * t.faceN[g] + t.faceN[f + 1] * t.faceN[g + 1] + t.faceN[f + 2] * t.faceN[g + 2] > FLAT
+}
+
 function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | null, map: Int32Array, exact: Uint8Array, slack: Float32Array | null, L0: number, opt: DiffOptions, progress: (x: number) => void) {
   const { tol } = opt
   const budget = opt.budget ?? 60_000
@@ -731,32 +740,54 @@ function side(T: Topo, nrm: Int16Array, st: Uint8Array, O: Topo, probe: Probe | 
     else { vertex(v); dst.push3(vc[v * 3], vc[v * 3 + 1], vc[v * 3 + 2]) }
   }
   // A big face can hold a change far away from this edge, so look at the surface right beside it.
+  // How large the change is shows only a little further in: at the rim of a hole, the old surface is still close.
   const beside = (h: number) => {
     const f = Math.floor(h / 3)
     if (faceMax[f] <= tol || !probe) return faceMax[f]
     const a = T.idx[h] * 3, b = T.idx[EdgeMap.nxt(h)] * 3, c = T.idx[EdgeMap.prv(h)] * 3
-    const len = Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2])
-    const k = Math.min(1 / 3, len > 0 ? (L / 3) / ((2 * T.faceArea[f]) / len || 1) : 1 / 3)
-    const at = (i: number) => ((P[a + i] + P[b + i]) / 2) * (1 - k) + P[c + i] * k
-    const own = slack ? ((slack[a / 3] + slack[b / 3]) / 2) * (1 - k) + slack[c / 3] * k : 0
-    return Math.abs(quiet(probe.at(at(0), at(1), at(2)), own)) > tol ? faceMax[f] : 0
+    const len = Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2]), height = len > 0 ? (2 * T.faceArea[f]) / len : 0
+    const change = (depth: number, most: number) => {
+      const k = Math.min(most, height > 0 ? depth / height : most), at = (i: number) => ((P[a + i] + P[b + i]) / 2) * (1 - k) + P[c + i] * k
+      const own = slack ? ((slack[a / 3] + slack[b / 3]) / 2) * (1 - k) + slack[c / 3] * k : 0
+      return Math.abs(quiet(probe.at(at(0), at(1), at(2)), own))
+    }
+    const near = change(L / 3, 1 / 3)
+    return near > tol ? Math.min(faceMax[f], Math.max(near, change(L, 2 / 3), change(2 * L, 2 / 3), change(4 * L, 2 / 3))) : 0
   }
+  /** Short edges that show no change by themselves: their place in the list, and their ends. */
+  const doubtful: [number, number, number][] = []
   if (nDiff) for (let h = 0; h < T.idx.length; h++) {
     const f = (h / 3) | 0, o = T.twin[h]
     const g = o >= 0 ? (o / 3) | 0 : -1
     if (o >= 0 && o < h) continue
     if (st[f] === 0 && (g < 0 || st[g] === 0)) continue
     const u = T.idx[h], v = T.idx[EdgeMap.nxt(h)]
-    if (exact[u] && exact[v] && (O.edges.find(map[u], map[v]) >= 0 || O.edges.find(map[v], map[u]) >= 0)) continue
     const feat = features.has(h)
+    if (exact[u] && exact[v]) {
+      const was = Math.max(O.edges.find(map[u], map[v]), O.edges.find(map[v], map[u]))
+      // An edge between flat triangles that became the rim of a hole is new to the eye.
+      if (was >= 0 && !(feat && isFlat(O, was))) continue
+    }
     let val: number
-    if (feat) val = Math.max(beside(h), o >= 0 ? beside(o) : 0, moveOf(u), moveOf(v))
+    if (feat) {
+      val = Math.max(beside(h), o >= 0 ? beside(o) : 0)
+      // The corner a vertex is paired with may be far along the same edge, so its way there is only second best.
+      if (val <= tol) val = Math.max(val, moveOf(u), moveOf(v))
+    }
     else { vertex(u); vertex(v); val = Math.min(Math.abs(vd[u]), Math.abs(vd[v])) }
     edges.push3(P[u * 3], P[u * 3 + 1], P[u * 3 + 2]); edges.push3(P[v * 3], P[v * 3 + 1], P[v * 3 + 2])
     target(u, edgeTo); target(v, edgeTo)
     // Flat edges are stored below zero, so they can be drawn thinner.
     edgeVal.push(feat ? val : -val - 1e-20)
     if (feat) { near[u] = Math.max(near[u], val); near[v] = Math.max(near[v], val) }
+    if (feat && val <= tol && Math.hypot(P[u * 3] - P[v * 3], P[u * 3 + 1] - P[v * 3 + 1], P[u * 3 + 2] - P[v * 3 + 2]) < L) doubtful.push([edgeVal.n - 1, u, v])
+  }
+  // Beside a very short edge there is no room to see a change. A few of them that join two changed edges are part of their line.
+  if (doubtful.length) {
+    const chain = new UnionFind(T.nV), met = new Map<number, Map<number, number>>()
+    for (const [, u, v] of doubtful) chain.join(u, v)
+    for (const v of doubtful.flatMap((e) => [e[1], e[2]])) if (near[v] > tol) { const c = chain.find(v); met.set(c, (met.get(c) ?? new Map()).set(v, near[v])) }
+    for (const [i, u] of doubtful) { const ends = met.get(chain.find(u)); if (ends && ends.size > 1) edgeVal.a[i] = Math.min(...ends.values()) }
   }
   const points = new F32(), pointTo = new F32(), pointVal = new F32(), pointKind: number[] = []
   const touched = new Uint8Array(T.nV)

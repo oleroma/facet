@@ -142,13 +142,22 @@ async function isPointer(cwd, sha) {
   return (await git(cwd, ['cat-file', 'blob', sha])).subarray(0, LFS.length).equals(LFS)
 }
 
+/** What git says of one file, without running the filter program that the repository may name for it. */
+async function status(cwd, rel) {
+  const name = (await text(cwd, ['--literal-pathspecs', 'check-attr', '-z', 'filter', '--', rel])).split('\0')[2]
+  if (!/^[\w.-]*$/.test(name)) return ''
+  const own = (clean, run) => ['-c', `filter.${name}.clean=${clean}`, '-c', `filter.${name}.process=${run}`, '-c', `filter.${name}.required=false`]
+  const filter = name === 'lfs' ? own('git-lfs clean -- %f', 'git-lfs filter-process') : ['unspecified', 'set', 'unset'].includes(name) ? [] : own('', '')
+  return text(cwd, [...filter, '--literal-pathspecs', 'status', '--porcelain', '-z', '--ignored', '--', rel])
+}
+
 /** Every commit that changed the file, newest first, following renames. */
 async function history(file, { limit = 300 } = {}) {
   const repo = await info(file)
   if (!repo.ok) return { repo, revisions: [], dirty: false }
   const cwd = repo.root
   const web = webPage(cwd)
-  const state = text(cwd, ['--literal-pathspecs', 'status', '--porcelain', '-z', '--ignored', '--', repo.rel]).catch(() => '')
+  const state = status(cwd, repo.rel).catch(() => '')
   const revisions = []
   try {
     let rev = 'HEAD', rel = repo.rel
@@ -168,6 +177,12 @@ async function history(file, { limit = 300 } = {}) {
     // Never download every version of a partial clone just to learn its size.
     const sizes = (await text(cwd, ['cat-file', '--batch-check=%(objectsize)'], { input: live.map((r) => r.blob).join('\n') + '\n', env: { ...ENV, GIT_NO_LAZY_FETCH: '1' } }).catch(() => '')).split('\n')
     live.forEach((r, i) => { r.size = Number(sizes[i]) || 0 })
+    // Git LFS keeps the real size in the pointer.
+    await Promise.all(live.map(async (r) => {
+      if (!r.size || r.size > 1024) return
+      const p = await readObject(cwd, r.blob, true).catch(() => null)
+      if (p?.subarray(0, LFS.length).equals(LFS)) r.size = Number(/^size (\d+)$/m.exec(p.toString())?.[1]) || r.size
+    }))
   }
   let dirty = false, tracked = true
   try {
@@ -195,8 +210,18 @@ async function models(file, endings) {
 
 const LFS = Buffer.from('version https://git-lfs.github.com/spec/')
 
-async function smudge(cwd, buf) {
+const NOT_HERE = 'This version is not on this computer'
+
+/** The content that a Git LFS pointer stands for; anything else comes back as it is. `local` never downloads. */
+async function smudge(cwd, buf, local = false) {
   if (buf.length > 1024 || !buf.subarray(0, LFS.length).equals(LFS)) return buf
+  const oid = /^oid sha256:([0-9a-f]{64})$/m.exec(buf.toString())?.[1], size = Number(/^size (\d+)$/m.exec(buf.toString())?.[1])
+  try {
+    // Starting git-lfs takes longer than reading the file it would read.
+    const d = await fs.promises.readFile(path.join(await shared(cwd), 'lfs', 'objects', oid.slice(0, 2), oid.slice(2, 4), oid))
+    if (d.length === size) return d
+  } catch { /* kept elsewhere, or not downloaded yet */ }
+  if (local) throw new Error(NOT_HERE)
   return new Promise((resolve, reject) => {
     const p = spawn(gitPath(), [...SAFE, 'lfs', 'smudge'], { cwd, env: ENV, windowsHide: true })
     const out = [], err = []
@@ -213,11 +238,85 @@ async function smudge(cwd, buf) {
   })
 }
 
+/** The folder that all worktrees of a repository share. */
+const commons = new Map()
+function shared(cwd) {
+  let p = commons.get(cwd)
+  if (!p) {
+    commons.set(cwd, p = text(cwd, ['rev-parse', '--git-common-dir']).then((s) => path.resolve(cwd, s.trim())))
+    p.catch(() => commons.delete(cwd))
+  }
+  return p
+}
+
+/** How long a reader waits for more work. While it runs, Windows cannot delete the repository's pack files. */
+const READER_IDLE = 3000
+const READERS = 2
+
+/** One running git that answers with one object after another, which saves starting a program for each. */
+class Reader {
+  constructor(root, env) {
+    this.wait = []
+    this.head = null; this.parts = []; this.have = 0
+    this.p = spawn(gitPath(), [...SAFE, 'cat-file', '--batch'], { cwd: root, env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    this.p.stdout.on('data', (d) => this.take(d))
+    this.p.stdin.on('error', () => {})
+    this.p.on('error', (e) => this.end(e))
+    this.p.on('close', () => this.end(new Error('Git stopped while reading a version')))
+    this.rest()
+  }
+  read(sha) {
+    clearTimeout(this.timer)
+    return new Promise((resolve, reject) => { this.wait.push({ resolve, reject }); this.p.stdin.write(sha + '\n') })
+  }
+  rest() { clearTimeout(this.timer); this.timer = setTimeout(() => { this.gone = true; this.p.stdin.end() }, READER_IDLE); this.timer.unref?.() }
+  end(e) { this.gone = true; clearTimeout(this.timer); for (const w of this.wait.splice(0)) w.reject(e) }
+  /** The answer is "<sha> <type> <size>", a new line, the content and a new line; or "<sha> missing". */
+  take(d) {
+    while (d.length) {
+      if (!this.head) {
+        const i = d.indexOf(10)
+        if (i < 0) { this.start = Buffer.concat([this.start ?? Buffer.alloc(0), d]); return }
+        const line = Buffer.concat([this.start ?? Buffer.alloc(0), d.subarray(0, i)]).toString()
+        this.start = undefined
+        d = d.subarray(i + 1)
+        const [, type, size] = line.split(' ')
+        if (type === 'missing' || size === undefined) { this.done(null, new Error(NOT_HERE)); continue }
+        this.head = { type, size: Number(size) }
+        this.parts = []; this.have = 0
+      }
+      const part = d.subarray(0, this.head.size + 1 - this.have)
+      this.parts.push(part); this.have += part.length
+      d = d.subarray(part.length)
+      if (this.have <= this.head.size) return
+      const all = this.parts.length === 1 ? Buffer.from(this.parts[0]) : Buffer.concat(this.parts)
+      const { type, size } = this.head
+      this.head = null; this.parts = []
+      if (type === 'blob') this.done(all.subarray(0, size)); else this.done(null, new Error('Not a file'))
+    }
+  }
+  done(data, err) {
+    const w = this.wait.shift()
+    if (!this.wait.length) this.rest()
+    if (err) w?.reject(err); else w?.resolve(data)
+  }
+}
+const readers = new Map()
+function readObject(root, sha, local) {
+  const key = `${local ? 'local' : 'any'}:${root}`
+  const l = (readers.get(key) ?? []).filter((r) => !r.gone)
+  let r = l.sort((a, b) => a.wait.length - b.wait.length)[0]
+  if (!r || (r.wait.length && l.length < READERS)) l.push(r = new Reader(root, local ? { ...ENV, GIT_NO_LAZY_FETCH: '1' } : ENV))
+  readers.set(key, l)
+  return r.read(sha)
+}
+
 const isHash = (s) => /^[0-9a-f]{40,64}$/.test(s)
 
-async function blob(root, sha) {
+/** The content of a git object. With `local`, only if that needs no download. */
+async function blob(root, sha, local = false) {
   if (!isHash(sha)) throw new Error('Bad object name')
-  return smudge(root, await git(root, ['cat-file', 'blob', sha]))
+  return smudge(root, await readObject(root, sha, local), local)
 }
 
 /** A file next to the model (.mtl, .bin, textures) as it was in the same commit. */

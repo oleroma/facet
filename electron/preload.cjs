@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('facet', {
   folder: call('folder'),
   cacheGet: call('cacheGet'),
   cachePut: call('cachePut'),
+  cacheHas: call('cacheHas'),
   saveImage: call('saveImage'),
   copyImage: call('copyImage'),
   reveal: call('reveal'),

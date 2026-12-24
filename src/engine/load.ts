@@ -13,7 +13,7 @@ export type Sibling = (rel: string) => Promise<Uint8Array>
 export const Z_UP = new Set(['stl', '3mf', 'amf', 'off', '3ds'])
 let draco: any, ktx2: any
 
-export interface LoadInput { key: string; name: string; data: Uint8Array; sibling: Sibling; lite?: boolean; renderer?: any; early?: (m: Model) => void }
+export interface LoadInput { key: string; name: string; data: Uint8Array; sibling: Sibling; renderer?: any; early?: (m: Model) => void }
 
 export async function loadModel(pipe: Pipe, i: LoadInput): Promise<Model> {
   const t0 = performance.now()
@@ -24,16 +24,15 @@ export async function loadModel(pipe: Pipe, i: LoadInput): Promise<Model> {
   const buf = (i.data.byteOffset === 0 && i.data.byteLength === i.data.buffer.byteLength ? i.data.buffer : i.data.slice().buffer) as ArrayBuffer
   let out: any, scene: Object3D | null = null
   if (ext === 'stl' || ext === 'off' || ext === 'obj') {
-    out = await pipe.call('load', { key: i.key, ext, buf, lite: !!i.lite, early: !!i.early }, [buf], (f) => i.early?.({
+    out = await pipe.call('load', { key: i.key, ext, buf, early: !!i.early }, [buf], (f) => i.early?.({
       key: i.key + '~early', name: i.name, ext, bytes, up: Z_UP.has(ext) ? 'z' : 'y', soup: f.soup, normals: f.normals, facets: f.normals, edges: new Float32Array(0), scene: null, textured: false, materials: [], color: null, topo: null, bvh: null, ms: performance.now() - t0,
       stats: { vertices: 0, triangles: f.soup.length / 9, min: f.min, max: f.max, size: [0, 1, 2].map((k) => f.max[k] - f.min[k]) as any, area: 0, volume: 0, watertight: false, openEdges: 0, shells: 0 },
     }))
-    if (out.extra && !i.lite) scene = await objScene(out.extra, i.sibling)
+    if (out.extra) scene = await objScene(out.extra, i.sibling)
   } else {
     scene = await parseScene(ext, buf, i)
-    const flat = flatten(scene)
-    if (!flat.index.length) throw new Error(ext === 'ply' ? 'This PLY file is a point cloud, which Facet cannot show yet' : 'This file has no triangles to show')
-    out = await pipe.call('prep', { key: i.key, flat, lite: !!i.lite }, [...new Set([flat.pos.buffer, flat.index.buffer, ...(flat.nrm ? [flat.nrm.buffer] : [])])])
+    const flat = trianglesOf(scene, ext)
+    out = await pipe.call('prep', { key: i.key, flat }, buffersOf(flat))
     if (ext === 'ply' && !hasVertexColors(scene)) scene = null
   }
   const mats = scene ? listMaterials(scene) : []
@@ -41,6 +40,24 @@ export async function loadModel(pipe: Pipe, i: LoadInput): Promise<Model> {
     key: i.key, name: i.name, ext, bytes, up: Z_UP.has(ext) ? 'z' : 'y', soup: out.soup, normals: out.normals, facets: out.facets, edges: out.edges, stats: out.stats,
     scene, textured: !!scene, materials: mats, color: null, topo: out.topo, bvh: null, ms: performance.now() - t0,
   }
+}
+
+function trianglesOf(scene: Object3D, ext: string): Flat {
+  const flat = flatten(scene)
+  if (!flat.index.length) throw new Error(ext === 'ply' ? 'This PLY file is a point cloud, which Facet cannot show yet' : 'This file has no triangles to show')
+  return flat
+}
+export const buffersOf = (f: Flat) => [...new Set([f.pos, f.index, ...(f.nrm ? [f.nrm] : [])].map((x) => x.buffer as ArrayBuffer))]
+
+/** Only the shape of a model in a format of three.js, without its textures: enough for a small picture. */
+export async function loadShape(ext: string, buf: ArrayBuffer, sibling: Sibling): Promise<Flat> {
+  return trianglesOf(await parseFile(ext, buf, { sibling, bare: true }), ext)
+}
+
+/** Whether a worker can read this file: these formats need no page, and all of the model is in the file. */
+export function readsAlone(ext: string, buf: ArrayBuffer): boolean {
+  if (ext === 'glb') return !(gltfJson(ext, buf).buffers ?? []).some((b: any) => b.uri)
+  return ['stl', 'off', 'obj', 'ply'].includes(ext)
 }
 
 /** Build the picking tree in the worker and attach it. */
@@ -81,7 +98,7 @@ async function parseScene(ext: string, buf: ArrayBuffer, i: LoadInput): Promise<
   return scene
 }
 
-async function parseFile(ext: string, buf: ArrayBuffer, i: LoadInput): Promise<Object3D> {
+async function parseFile(ext: string, buf: ArrayBuffer, i: { sibling: Sibling; renderer?: any; bare?: boolean }): Promise<Object3D> {
   const files = new Map<string, string>()
   const manager = new LoadingManager()
   let pending = 0, settle: (() => void) | null = null
@@ -111,12 +128,12 @@ async function parseFile(ext: string, buf: ArrayBuffer, i: LoadInput): Promise<O
           if (!draco) { const { DRACOLoader } = await import('three/examples/jsm/loaders/DRACOLoader.js'); draco = new DRACOLoader() }
           l.setDRACOLoader(draco)
         }
-        if (used.includes('KHR_texture_basisu') && i.renderer) {
+        if (i.bare) l.register(() => ({ name: 'NO_TEXTURES', loadTexture: () => Promise.resolve(null) }) as any)
+        else if (used.includes('KHR_texture_basisu') && i.renderer) {
           if (!ktx2) { const { KTX2Loader } = await import('three/examples/jsm/loaders/KTX2Loader.js'); ktx2 = new KTX2Loader().detectSupport(i.renderer) }
           l.setKTX2Loader(ktx2)
         }
-        await need([...(json.buffers ?? []), ...(i.lite ? [] : json.images ?? [])].map((b: any) => b.uri))
-        // The picture for a thumbnail does not use textures, so don't fail on a missing one.
+        await need([...(json.buffers ?? []), ...(i.bare ? [] : json.images ?? [])].map((b: any) => b.uri))
         const g = await l.parseAsync(ext === 'gltf' ? text() : buf, '')
         return g.scene
       }
@@ -130,13 +147,13 @@ async function parseFile(ext: string, buf: ArrayBuffer, i: LoadInput): Promise<O
       }
       case 'fbx': {
         const { FBXLoader } = await import('three/examples/jsm/loaders/FBXLoader.js')
-        if (!i.lite) await need(imageNames(buf))
+        if (!i.bare) await need(imageNames(buf))
         return new FBXLoader(manager).parse(buf, '')
       }
       case 'dae': {
         const { ColladaLoader } = await import('three/examples/jsm/loaders/ColladaLoader.js')
         const t = text()
-        if (!i.lite) await need([...t.matchAll(/<init_from>([^<]+)</g)].map((m) => m[1]))
+        if (!i.bare) await need([...t.matchAll(/<init_from>([^<]+)</g)].map((m) => m[1]))
         const r = new ColladaLoader(manager).parse(t, '')
         if (!r) throw new Error('This Collada file could not be read')
         return r.scene

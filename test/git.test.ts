@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 // @ts-ignore: plain CommonJS module of the main process
@@ -18,7 +18,9 @@ beforeAll(() => {
   writeFileSync(join(dir, 'other.txt'), 'x'); run('add', '-A'); run('commit', '-qm', 'unrelated')
   renameSync(join(dir, 'parts é', 'a.obj'), join(dir, 'parts é', 'b.obj')); run('add', '-A'); run('commit', '-qm', 'rename')
 })
-afterAll(() => rmSync(dir, { recursive: true }))
+// Windows cannot delete a repository while a git that read from it waits for more.
+const remove = (at: string) => rmSync(at, { recursive: true, maxRetries: 20, retryDelay: 300 })
+afterAll(() => remove(dir))
 
 it('follows a file through a rename, in a folder with spaces and accents', async () => {
   const f = join(dir, 'parts é', 'b.obj')
@@ -56,7 +58,7 @@ it('lists every model of the repository, without ignored and deleted ones', asyn
   // A sparse checkout leaves files out that are still in the index.
   git1('update-index', '--skip-worktree', 'top.stl'); rmSync(at('top.stl'))
   expect(await list('new/fresh.glb')).not.toContain('top.stl')
-  rmSync(top, { recursive: true })
+  remove(top)
   expect(await git.models(join(tmpdir(), 'x.stl'), endings)).toBeNull()
 })
 it('copes with files outside git and files never committed', async () => {
@@ -116,5 +118,37 @@ it('keeps apart names with brackets, and lists a merge that changed the model', 
   const h = await git.history(at('part1.stl'))
   expect(h.revisions[0].subject).toBe('merged')
   expect((await git.blob(h.repo.root, h.revisions[0].blob)).toString()).toBe('both')
-  rmSync(top, { recursive: true })
+  remove(top)
+})
+it('reads many versions at once, whatever their size, and names those that are missing', async () => {
+  const top = mkdtempSync(join(tmpdir(), 'facet many '))
+  const git1 = (...a: string[]) => execFileSync('git', a, { cwd: top, stdio: 'pipe', input: '' }).toString().trim()
+  git1('init', '-q')
+  const texts = ['', 'x', '\n\n', 'line\n'.repeat(60_000), 'a missing b\n', 'z'.repeat(300_000)]
+  const shas = texts.map((t, i) => { writeFileSync(join(top, `f${i}`), t); return git1('hash-object', '-w', `f${i}`) })
+  const none = 'ab'.repeat(20)
+  const got = await Promise.all([...shas, none, ...shas].map((s) => git.blob(top, s).then((d: Buffer) => d.toString(), (e: Error) => e.message)))
+  expect(got).toEqual([...texts, 'This version is not on this computer', ...texts])
+  remove(top)
+})
+it('reads LFS files from the repository itself, and downloads none when asked not to', async () => {
+  const at = join(dir, '.git', 'lfs', 'objects', 'cc', 'cc'), oid = 'c'.repeat(64)
+  mkdirSync(at, { recursive: true }); writeFileSync(join(at, oid), 'stored here')
+  const pointer = (c: string, size: number) => `version https://git-lfs.github.com/spec/v1\noid sha256:${c.repeat(64)}\nsize ${size}\n`
+  writeFileSync(join(dir, 'kept.3mf'), pointer('c', 11)); writeFileSync(join(dir, 'away.3mf'), pointer('d', 5_000_000)); run('add', '-A'); run('commit', '-qm', 'lfs files')
+  const kept = await git.history(join(dir, 'kept.3mf')), away = await git.history(join(dir, 'away.3mf'))
+  expect((await git.blob(kept.repo.root, kept.revisions[0].blob, true)).toString()).toBe('stored here')
+  expect(away.revisions[0].size).toBe(5_000_000)
+  await expect(git.blob(away.repo.root, away.revisions[0].blob, true)).rejects.toThrow('not on this computer')
+})
+it('runs no program that the settings of a repository name', async () => {
+  const f = join(dir, 'trap.stl'), mark = join(dir, 'ran')
+  writeFileSync(f, 'one'); run('add', 'trap.stl'); run('commit', '-qm', 'trap')
+  const program = `sh -c "echo x > '${mark.replaceAll('\\', '/')}'; cat"`
+  for (const name of ['evil', 'lfs']) {
+    writeFileSync(join(dir, '.git', 'info', 'attributes'), `trap.stl filter=${name}\n`); run('config', `filter.${name}.clean`, program); run('config', `filter.${name}.required`, 'true')
+    writeFileSync(f, `two ${name}`)
+    expect((await git.history(f)).dirty).toBe(true)
+    expect(existsSync(mark)).toBe(false)
+  }
 })
