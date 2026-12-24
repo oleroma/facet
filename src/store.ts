@@ -2,6 +2,7 @@
 import { batch, computed, effect, signal } from '@preact/signals'
 import { Matrix4, Group, Vector3 } from 'three'
 import { host, type History, type Repo, type Revision } from './host'
+import { files, MODEL, onGitHub, placeOf, refName } from './github'
 import { attachBVH, disposeModel, loadModel, materialChanges } from './engine/load'
 import { Pipe } from './engine/pool'
 import type { Model } from './engine/model'
@@ -10,13 +11,16 @@ import type { Viewer, ViewSettings } from './view/viewer'
 
 export const WORK = 'work'
 export const base = (p: string) => p.split(/[\\/]/).pop()!
+/** A short name for one side of a comparison. */
+export const sideName = (id: string) => (id === WORK ? currentName() : revisions.value.find((r) => r.hash === id)?.hash.slice(0, 7) ?? (onGitHub(id) ? refName(placeOf(id).ref) : base(id)))
+const currentName = () => (onGitHub(file.value ?? '') ? refName(placeOf(file.value!).ref) : 'Current file')
 
 /** What a comparison needs and nothing else. It is also the fastest to draw: one pass, no shadows. */
 export const CLEAN = { msaa: 4, samples: 1, scale: 1, ao: 0, shadow: false, diffPoints: false, travel: false, pins: false, xrayChanges: false }
 export const DETAILED = { msaa: 4, samples: 24, scale: 1, ao: 0.7, shadow: true, diffPoints: true, travel: true, pins: true, xrayChanges: true }
 
 export const DEFAULTS: ViewSettings = {
-  shade: 'studio', mode: 'changes', edges: true, edgeWidth: 1.1, wire: false, points: false, smooth: false, grid: true, ortho: false, inertia: false, fov: 32,
+  shade: 'studio', mode: 'changes', edges: true, edgeWidth: 1.1, wire: false, points: false, smooth: false, grid: true, ortho: false, inertia: false, turnKeys: ['shift'], padSpeed: 1, fov: 32,
   ...CLEAN, aoRadius: 0.12, env: 'studio', envRot: 0, exposure: 1, light: 1, tone: 'neutral', bg: 'auto', color: '#b4bac4', backfaces: false,
   section: 'off', sectionAt: 0.5, sectionFlip: false, bounds: false,
   tol: 0, range: 1, blend: 0.5, exaggerate: 1, fade: 1, ghost: true, diffEdges: true, tinyPins: true, meshNoise: false, topo: false, heatSigned: true,
@@ -89,16 +93,14 @@ const models = new Map<string, Promise<Model>>()
 let workKey = ''
 let ticket = 0
 
-const EXT = /\.(stl|obj|glb|gltf|ply|3mf|fbx|dae|off|3ds|amf|wrl)$/i
-
 export async function openFile(path: string, reload = false) {
-  if (!EXT.test(path)) { say(`Facet cannot open ${base(path)}`, true); return }
+  if (!MODEL.test(path)) { say(`Facet cannot open ${base(path)}`, true); return }
   const my = ++ticket
   busy.value = { text: `Opening ${base(path)}`, p: 0 }
   try {
-    const f = await host.read(path, true)
+    const f = await files.read(path, true)
     if (my !== ticket) return
-    const key = `${path}|${f.mtime}|${f.size}`
+    const key = `${path}|${f.id ?? f.mtime}|${f.size}`
     let shown = false
     const early = (e: Model) => {
       if (my !== ticket || reload) return
@@ -107,7 +109,7 @@ export async function openFile(path: string, reload = false) {
       viewer.setModel(e)
       requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))
     }
-    const m = await loadModel(main, { key, name: base(path), data: f.data, sibling: (r) => host.readSibling(path, r), renderer: viewer.r, early })
+    const m = await loadModel(main, { key, name: base(path), data: f.data, sibling: (r) => files.readSibling(path, r), renderer: viewer.r, early })
     if (my !== ticket) { disposeModel(m); return }
     const keepOld = reload ? oldId.value : null
     batch(() => {
@@ -129,7 +131,7 @@ export async function openFile(path: string, reload = false) {
     requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))
     const history = loadHistory(path, my)
     attachBVH(main, m).catch(() => {})
-    if (!reload) host.folder(path).then((l) => { if (my === ticket) siblings.value = l }).catch(() => {})
+    if (!reload) files.folder(path).then((l) => { if (my === ticket) siblings.value = l }).catch(() => {})
     await history
     if (reload) { if (keepOld) compare(keepOld); else say('Reloaded: the file changed on disk') }
   } catch (e) {
@@ -140,7 +142,7 @@ const clean = (e: unknown) => ((e as Error)?.message ?? 'Something went wrong wh
 
 async function loadHistory(path: string, my: number) {
   let h: History
-  try { h = await host.history(path) } catch (e) { h = { repo: { ok: false, reason: 'no-repo', detail: clean(e), root: '', rel: '', branch: '' }, revisions: [], dirty: false } }
+  try { h = await files.history(path) } catch (e) { h = { repo: { ok: false, reason: 'no-repo', detail: clean(e), root: '', rel: '', branch: '' }, revisions: [], dirty: false } }
   if (my !== ticket) return
   batch(() => { repo.value = h.repo; revisions.value = h.revisions; dirty.value = h.dirty; truncated.value = !!h.truncated })
 }
@@ -159,11 +161,11 @@ function getModel(id: string): Promise<Model> {
     const r = revisions.value.find((x) => x.hash === id)
     if (r) {
       const root = repo.value!.root
-      const data = await host.blob(root, r.blob)
-      return loadModel(main, { key, name: base(r.path), data, sibling: (rel) => host.blobSibling(root, r.hash, r.path, rel), renderer: viewer.r })
+      const data = await files.blob(root, r.blob)
+      return loadModel(main, { key, name: base(r.path), data, sibling: (rel) => files.blobSibling(root, r.hash, r.path, rel), renderer: viewer.r })
     }
-    const f = await host.read(id, false)
-    return loadModel(main, { key, name: base(id), data: f.data, sibling: (rel) => host.readSibling(id, rel), renderer: viewer.r })
+    const f = await files.read(id, false)
+    return loadModel(main, { key, name: base(id), data: f.data, sibling: (rel) => files.readSibling(id, rel), renderer: viewer.r })
   })()
   models.set(key, p)
   p.catch(() => models.delete(key))
@@ -283,6 +285,8 @@ export function measureAt(p: Vector3, on: Model): number | null {
 const queue: number[] = []
 let working = false
 const THUMB_LIMIT = 80 * 1024 * 1024
+/** Versions on GitHub have to be downloaded first. */
+const REMOTE_THUMB_LIMIT = 20 * 1024 * 1024
 
 /** Ask for the picture of a revision; called when its card scrolls into view. */
 export function wantThumb(i: number) {
@@ -309,16 +313,17 @@ async function work() {
     try {
       const [img, meta] = await Promise.all([host.cacheGet(key + '.webp'), host.cacheGet(key + '.json')])
       if (img && meta) { put({ ...JSON.parse(new TextDecoder().decode(meta)), url: URL.createObjectURL(new Blob([img as BlobPart], { type: 'image/webp' })) }); continue }
-      if (r.size > THUMB_LIMIT) { put({ add: 0, del: 0, moved: 0, places: 0, kind: 'skipped', note: 'Large file. Select it to load.' }); continue }
+      const limit = onGitHub(file.value ?? '') ? REMOTE_THUMB_LIMIT : THUMB_LIMIT
+      if (r.size > limit) { put({ add: 0, del: 0, moved: 0, places: 0, kind: 'skipped', note: 'Large file. Select it to load.' }); continue }
       const root = repo.value!.root
       const get = async (x: Revision) => {
         let m = held.get(x.blob)
-        if (!m) { await viewer.quiet(); m = await loadModel(bg!, { key: x.blob, name: base(x.path), data: await host.blob(root, x.blob), sibling: (rel) => host.blobSibling(root, x.hash, x.path, rel), lite: true }); held.set(x.blob, m) }
+        if (!m) { await viewer.quiet(); m = await loadModel(bg!, { key: x.blob, name: base(x.path), data: await files.blob(root, x.blob), sibling: (rel) => files.blobSibling(root, x.hash, x.path, rel), lite: true }); held.set(x.blob, m) }
         return m
       }
       const m = await get(r)
       let d: DiffResult | null = null, p: Model | null = null, places: Region[] = []
-      if (prev && prev.size <= THUMB_LIMIT) {
+      if (prev && prev.size <= limit) {
         try {
           p = await get(prev)
           d = await bg.call<DiffResult>('diff', { a: p.key, b: m.key, tol: Math.hypot(...m.stats.size) * 1e-5, budget: 30_000 })

@@ -1,9 +1,11 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, clipboard, nativeImage, nativeTheme, protocol, net } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, clipboard, nativeImage, nativeTheme, protocol, net, safeStorage } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const { pathToFileURL } = require('node:url')
 const git = require('./git.cjs')
+const touchpad = require('./touchpad.cjs')
+const connectGitHub = require('./github.cjs')
 
 const EXT = ['stl', 'obj', 'glb', 'gltf', 'ply', '3mf', 'fbx', 'dae', 'off', '3ds', 'amf', 'wrl']
 const DIST = path.join(__dirname, '..', 'build', 'dist')
@@ -59,6 +61,7 @@ function start() {
     state.set(id, st)
     win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:/.test(url)) shell.openExternal(url); return { action: 'deny' } })
     win.webContents.on('will-navigate', (e) => e.preventDefault())
+    touchpad.watch(win, (fingers, keys) => { if (!win.isDestroyed()) win.webContents.send('touchpad', fingers, keys) })
     win.on('close', () => {
       if (win.isVisible()) { settings.bounds = win.getNormalBounds(); settings.maximized = win.isMaximized(); persist() }
     })
@@ -119,6 +122,22 @@ function start() {
     for (const d of st.allowed) { const rel = path.relative(d, r); if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return r }
     throw new Error('Not allowed: ' + p)
   }
+  const tokenFile = path.join(app.getPath('userData'), 'github')
+  /** The GitHub token, encrypted for this user of the computer. */
+  const token = {
+    known: undefined,
+    get() {
+      if (this.known === undefined) { try { this.known = safeStorage.decryptString(fs.readFileSync(tokenFile)) } catch { this.known = null } }
+      return this.known
+    },
+    set(t) {
+      if (t && !safeStorage.isEncryptionAvailable()) throw new Error('This computer has no safe place to keep the sign-in')
+      if (t) fs.writeFileSync(tokenFile, safeStorage.encryptString(t)); else fs.rmSync(tokenFile, { force: true })
+      this.known = t
+    },
+  }
+  const github = connectGitHub({ fetch: (url, o) => net.fetch(url, o), store: token })
+
   const roots = new Set()
   const root = (r) => { if (!roots.has(r)) throw new Error('Unknown repository'); return r }
 
@@ -184,6 +203,16 @@ function start() {
       nativeTheme.themeSource = dark ? 'dark' : 'light'
       try { win.setTitleBarOverlay({ color: '#00000000', symbolColor: dark ? '#c9ced6' : '#30343a', height: 44 }) } catch { /* no overlay here */ }
     },
+    openUrl(_e, url) { if (!url.startsWith('https://github.com/')) throw new Error('Not allowed'); return shell.openExternal(url) },
+    github: (_e, p, accept, query) => github.request(p, accept, query),
+    githubSignedIn: () => !!token.get(),
+    async githubSignIn(_e, typed) {
+      const t = typed ?? (await git.githubToken())
+      if (!t) throw new Error('Git on this computer is not signed in to GitHub. Paste a token instead.')
+      return github.signIn(t)
+    },
+    githubSignOut: () => token.set(null),
+    githubLfs: (_e, name, oid, size) => github.lfs(name, oid, size),
     fullscreen(e) { const { win } = of(e); win.setFullScreen(!win.isFullScreen()) },
   }
   const cachePath = (key) => {

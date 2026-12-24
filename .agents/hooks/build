@@ -1,17 +1,43 @@
 #!/usr/bin/env bash
-# Builds Facet and prints "build-file: <path> <version>" for the installer, as the pipeline
-# expects. Builds only on Windows: the installer needs Windows tools.
+# Builds Facet's Windows installer and Android APK, and prints "build-file: <path> <version>" for
+# each, as the pipeline expects. Builds only on Windows: the installer needs Windows tools.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-# The version is 0.1.<build number>. agent-build pc and fallback.yml set BUILD_NUMBER.
+# The version is 0.1.<build number>. agent-build pc and fallback.yml set BUILD_NUMBER; cache.yml sets
+# 0, for a build that only fills the caches.
 n="${BUILD_NUMBER:?Set by agent-build pc and fallback.yml from .agents/build-number}"
 version="0.1.$n"
 [ "${OS:-}" = Windows_NT ] || { echo "Facet's installer builds only on Windows." >&2; exit 1; }
 
+# The APK's signing key, kept outside the repo: CI passes it from the repo's secrets; on the PC it
+# comes from ~/.android-keys/facet.env. Without it the APK couldn't update the installed app, so stop.
+if [ -z "${ANDROID_KEYSTORE:-}" ] && [ -f "$HOME/.android-keys/facet.env" ]; then
+  { set +x; } 2>/dev/null
+  . "$HOME/.android-keys/facet.env"
+fi
+if [ "$n" != 0 ]; then
+  [ -n "${ANDROID_KEYSTORE:-}" ] && [ -f "$ANDROID_KEYSTORE" ] ||
+    { echo "No signing key: put it in ~/.android-keys/facet.jks and facet.env (see android/app/build.gradle.kts)." >&2; exit 1; }
+fi
+
 bash scripts/ensure-deps.sh
-rm -f build/release/Facet-*
-npm run dist -- -c.extraMetadata.version="$version"
+rm -f build/release/Facet-* build/release/facet-*
+# Both apps show the page this makes, so it comes first; then they build side by side.
+npm run build
+mkdir -p build/logs build/release
+(cd android && ./gradlew assembleDebug) >build/logs/android.log 2>&1 &
+android=$!
+installer_failed=0
+npx electron-builder --win --x64 -c.extraMetadata.version="$version" || installer_failed=1
+android_failed=0
+wait "$android" || android_failed=1
+cat build/logs/android.log
+[ "$installer_failed" = 0 ] || { echo "The installer build failed; see electron-builder's lines above." >&2; exit 1; }
+[ "$android_failed" = 0 ] || { echo "The Android build failed." >&2; exit 1; }
 
 setup="build/release/Facet-Setup-$version.exe"
 [ -f "$setup" ] || { echo "The build made no $setup." >&2; exit 1; }
+apk="build/release/facet-$version.apk"
+cp build/android/app/outputs/apk/debug/app-debug.apk "$apk"
 echo "build-file: $setup $version"
+echo "build-file: $apk $version"

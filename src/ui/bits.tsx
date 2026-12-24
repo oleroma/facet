@@ -29,12 +29,21 @@ export function Slider(p: { label: string; value: number; min: number; max: numb
   )
 }
 export function Toggle(p: { label: string; on: boolean; set: (v: boolean) => void; hint?: string }) {
-  return <label class="toggle" title={p.hint}><span>{p.label}</span><input type="checkbox" role="switch" checked={p.on} onChange={(e) => p.set(e.currentTarget.checked)} /><i /></label>
+  return <label class="toggle" title={p.hint}><span>{p.label}{p.hint && <small>{p.hint}</small>}</span><input type="checkbox" role="switch" checked={p.on} onChange={(e) => p.set(e.currentTarget.checked)} /><i /></label>
 }
 export function Seg<T extends string | number>(p: { label?: string; value: T; items: readonly (readonly [T, string])[]; on: (v: T) => void }) {
   return (
     <div class="field">{p.label && <span>{p.label}</span>}
       <div class="seg" role="radiogroup" aria-label={p.label}>{p.items.map(([v, t]) => <button role="radio" aria-checked={v === p.value} onClick={() => p.on(v)}>{t}</button>)}</div>
+    </div>
+  )
+}
+/** Like Seg, but any number of the choices can be on. */
+export function Checks<T extends string>(p: { label: string; value: T[]; items: readonly (readonly [T, string])[]; on: (v: T[]) => void }) {
+  const flip = (v: T) => p.on(p.value.includes(v) ? p.value.filter((x) => x !== v) : [...p.value, v])
+  return (
+    <div class="field"><span>{p.label}</span>
+      <div class="seg" role="group" aria-label={p.label}>{p.items.map(([v, t]) => <button role="checkbox" aria-checked={p.value.includes(v)} onClick={() => flip(v)}>{t}</button>)}</div>
     </div>
   )
 }
