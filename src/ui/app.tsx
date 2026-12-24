@@ -14,6 +14,8 @@ import { ago, bytes, Checks, int, num, Seg, Slider, Tip, Toggle } from './bits'
 import { GitHubWindow, back as githubBack, openGitHub, pages as githubPages } from './github'
 import { TreePanel } from './tree'
 import { onGitHub, placeOf } from '../github'
+import { thumbs } from '../thumbs'
+import type { Facts } from '../workers/thumbs'
 
 const MODES: [Mode, string, any, string][] = [
   ['changes', 'Changes', Zap, 'New version, with added material in green and removed material in red'],
@@ -77,7 +79,7 @@ export function App() {
       if (!f) return
       const p = host.pathOf(f)
       // Dropping with Ctrl held compares with the open model instead of replacing it.
-      if (e.ctrlKey && st.file.value) st.compare(p); else st.openFile(p)
+      if (e.ctrlKey && st.file.value) st.compare(p, st.WORK, { fresh: true }); else st.openFile(p)
     }
     const out = (e: DragEvent) => { if (!e.relatedTarget) setDrag(false) }
     addEventListener('dragover', over); addEventListener('drop', drop); addEventListener('dragleave', out)
@@ -122,16 +124,17 @@ function keyUp(e: KeyboardEvent) {
   // Letting go of Alt after turning the view with it would move the focus to the window's menu.
   if (e.key === 'Alt' && settings.value.turnKeys.includes('alt')) e.preventDefault()
 }
+const letter = (e: KeyboardEvent) => (e.key.length === 1 && e.key > '~' && /^(Key|Digit)/.test(e.code) ? e.code.slice(-1) : e.key).toLowerCase()
 function keys(e: KeyboardEvent) {
   const t = e.target as HTMLElement
-  if (e.ctrlKey && e.key.toLowerCase() === 'o') { e.preventDefault(); pickFile(); return }
-  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') { e.preventDefault(); st.snapshot(true, 1); return }
+  if (e.ctrlKey && letter(e) === 'o') { e.preventDefault(); pickFile(); return }
+  if (e.ctrlKey && e.shiftKey && letter(e) === 'c') { e.preventDefault(); st.snapshot(true, 1); return }
   if (e.key === 'F11') { host.fullscreen(); return }
   if (githubPages.value) { if (e.key === 'Escape') githubBack(); return }
   if (e.ctrlKey || e.metaKey || e.altKey || !st.model.value) return
   const range = t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'range'
   if (range && e.key.startsWith('Arrow')) return
-  const s = settings.value, k = e.key.toLowerCase()
+  const s = settings.value, k = letter(e)
   const cmp = st.comparing.value
   if (e.code === 'Space') { if (cmp) { e.preventDefault(); if (!e.repeat) hold(true) } return }
   if (cmp && /^[1-7]$/.test(k)) { setMode(MODES[+k - 1][0]); return }
@@ -146,7 +149,7 @@ function keys(e: KeyboardEvent) {
   if (act[k]) { e.preventDefault(); act[k]() }
 }
 const pickFile = async () => { try { const f = await host.open(); if (f) st.openFile(f) } catch (e) { st.say((e as Error).message, true) } }
-const pickOther = async () => { const f = await host.open(); if (f) st.compare(f) }
+const pickOther = async () => { const f = await host.open(); if (f) st.compare(f, st.WORK, { fresh: true }) }
 function toggle(k: keyof st.Panels) {
   if (k === 'tree' && !st.tree.value) return
   const p = st.panel.value, on = !shown.value[k]
@@ -420,11 +423,11 @@ function Work() {
 function Rev({ r, i, last }: { r: Revision; i: number; last: boolean }) {
   const el = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const o = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) { st.wantThumb(i); o.disconnect() } }, { rootMargin: '300px' })
+    const o = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) { st.wantThumb(i); o.disconnect() } }, { rootMargin: '900px' })
     o.observe(el.current!)
     return () => o.disconnect()
   }, [r.hash])
-  const t = st.thumbs.value[r.hash]
+  const t = thumbs.value[r.hash]
   const old = st.oldId.value === r.hash, nw = st.newId.value === r.hash
   const prev = st.revisions.value[i + 1]
   const own = nw && st.oldId.value === prev?.hash
@@ -433,13 +436,13 @@ function Rev({ r, i, last }: { r: Revision; i: number; last: boolean }) {
     <div id={'rev-' + r.hash} class={`rev ${old ? 'old' : ''} ${nw ? 'new' : ''}`} ref={el}>
       <button class="card" aria-pressed={old} onClick={() => (old && st.newId.value === st.WORK ? st.stopCompare() : st.compare(r.hash))} title="Overlay this version on the current file">
         <div class={`pic ${t ? '' : 'wait'}`}>
-          {t?.url && <img src={t.url} alt="" draggable={false} />}
+          {t?.url && <img src={t.url} alt="" decoding="async" draggable={false} />}
           {t && !t.url && <span><ImageIcon size={18} />{t.note ?? 'No preview'}</span>}
           {old && <em>Old</em>}{nw && <em>New</em>}
         </div>
         <div class="msg"><strong>{r.subject || 'No message'}</strong>
           <small>{r.author}, <time dateTime={r.date} title={new Date(r.date).toLocaleString()}>{ago(r.date)}</time></small>
-          <div class="meta"><code>{r.hash.slice(0, 7)}</code>{r.refs.slice(0, 2).map((x) => <span class="ref">{x.replace('tag: ', '')}</span>)}<Delta t={t} />{r.from && <span title={r.from}>renamed</span>}</div>
+          <div class="meta"><code>{r.hash.slice(0, 7)}</code>{r.refs.slice(0, 2).map((x) => <span class="ref">{x.replace('tag: ', '')}</span>)}<Delta t={t?.facts} />{r.from && <span title={r.from}>renamed</span>}</div>
         </div>
       </button>
       {(!last || web) && <div class="foot">
@@ -449,8 +452,8 @@ function Rev({ r, i, last }: { r: Revision; i: number; last: boolean }) {
     </div>
   )
 }
-function Delta({ t }: { t?: st.Thumb }) {
-  if (!t || t.kind === 'skipped' || t.kind === 'failed') return null
+function Delta({ t }: { t?: Facts }) {
+  if (!t || t.kind === 'failed') return null
   if (t.kind === 'first') return <span>first version</span>
   if (t.kind === 'same') return <span>same geometry</span>
   if (t.kind === 'topo') return <span>same shape, new triangles</span>

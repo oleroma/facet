@@ -211,7 +211,7 @@ export const files = {
   readSibling: (path: string, rel: string) => (onGitHub(path) ? companion(placeOf(path), rel) : host.readSibling(path, rel)),
   history: (path: string) => (onGitHub(path) ? history(path) : host.history(path)),
   models: (path: string): Promise<RepoModels | null> => (onGitHub(path) ? modelsAround(path) : host.models(path)),
-  blob: (root: string, sha: string) => (onGitHub(root) ? blob(root.slice(PREFIX.length), sha) : host.blob(root, sha)),
+  blob: (root: string, sha: string, local = false) => (onGitHub(root) ? blob(root.slice(PREFIX.length), sha) : host.blob(root, sha, local)),
   blobSibling: (root: string, rev: string, path: string, rel: string) => (onGitHub(root) ? companion({ repo: root.slice(PREFIX.length), ref: rev, path }, rel) : host.blobSibling(root, rev, path, rel)),
   async folder(path: string): Promise<string[]> {
     if (!onGitHub(path)) return host.folder(path)
@@ -281,7 +281,7 @@ export async function changesIn(repo: string, p: PullItem): Promise<{ list: Chan
   return { list, base: await base }
 }
 
-export interface Link { repo: string; pull?: number; path?: string; ref?: string }
+export interface Link { repo: string; pull?: number; path?: string; ref?: string; /** The branch and the path as they stand in the link: where one ends only the list of branches tells. */ tail?: string }
 /** What a pasted github.com address, or a typed "owner/name", points to. */
 export function readLink(text: string): Link | null {
   const t = text.trim().replace(/^(https?:\/\/)?(www\.)?github\.com\//i, '').replace(/[?#].*$/, '')
@@ -291,6 +291,16 @@ export function readLink(text: string): Link | null {
   const n = /^pull\/(\d+)/.exec(rest)
   if (n) return { repo, pull: +n[1] }
   const f = /^(?:blob|raw|tree)\/([^/]+)(?:\/(.+))?$/.exec(rest)
-  if (f) return { repo, ref: decodeURIComponent(f[1]), path: f[2] && MODEL.test(f[2]) ? decodeURIComponent(f[2]) : undefined }
+  if (f) return { repo, tail: decodeURIComponent(f[2] ? `${f[1]}/${f[2]}` : f[1]), ref: decodeURIComponent(f[1]), path: f[2] && MODEL.test(f[2]) ? decodeURIComponent(f[2]) : undefined }
   return rest ? null : { repo }
+}
+
+/** The same link with its branch and path told apart, for branches such as "feature/lid". */
+export async function settle(l: Link): Promise<Link> {
+  const { tail } = l
+  if (!tail?.includes('/')) return l
+  const ref = (await branches(l.repo)).filter((b) => tail === b || tail.startsWith(`${b}/`)).sort((a, b) => b.length - a.length)[0]
+  if (!ref) return l
+  const path = tail.slice(ref.length + 1)
+  return { ...l, ref, path: MODEL.test(path) ? path : undefined }
 }

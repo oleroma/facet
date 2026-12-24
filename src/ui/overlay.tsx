@@ -63,8 +63,9 @@ export function Overlay() {
         el.style.setProperty('--dx', dx + 'px')
         el.dataset.small = size <= 60 ? '1' : '0'
         const cfg = st.settings.peek(), tiny = size < 40
-        const hid = !v.controls.dragging && list.length <= 60 && v.occluded(at.set(...r.peak).applyMatrix4(v.root.matrixWorld))
-        el.style.visibility = out || !(cfg.pins || (cfg.tinyPins && tiny)) || (hid && !cfg.xrayChanges) ? 'hidden' : 'visible'
+        const wanted = !out && (cfg.pins || (cfg.tinyPins && tiny))
+        const hid = wanted && !v.controls.dragging && list.length <= 60 && v.occluded(at.set(...r.peak).applyMatrix4(v.root.matrixWorld))
+        el.style.visibility = !wanted || (hid && !cfg.xrayChanges) ? 'hidden' : 'visible'
         el.dataset.hid = hid ? '1' : '0'
       }
       if (side) v.controls.update(W / H)
@@ -102,6 +103,7 @@ export function Overlay() {
     v.invalidate()
   }, [])
 
+  useEffect(() => { points.value = [] }, [st.file.value])
   // Cursor: exact distance while comparing, and clicks for the measuring tool.
   useEffect(() => {
     // The stage under this layer gets the pointer; this layer only holds labels.

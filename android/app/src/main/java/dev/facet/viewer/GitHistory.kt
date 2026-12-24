@@ -95,12 +95,13 @@ class GitHistory(private val lfs: LfsStore) {
         return null
     }
 
-    fun blob(root: String, sha: String): Content {
+    /** The content of a git object. With [local], only if that needs no download. */
+    fun blob(root: String, sha: String, local: Boolean = false): Content {
         val repo = repository(root)
         val loader = repo.open(objectId(sha), Constants.OBJ_BLOB)
         val pointer = if (loader.size <= LfsPointer.MAX_SIZE) LfsPointer.parse(loader.bytes) else null
         if (pointer == null) return Content(loader.size) { loader.openStream() }
-        val real = lfs.get(repo, pointer)
+        val real = if (local) lfs.local(repo, pointer) ?: throw IOException("This version is not on this phone") else lfs.get(repo, pointer)
         return Content(real.length()) { real.inputStream() }
     }
 

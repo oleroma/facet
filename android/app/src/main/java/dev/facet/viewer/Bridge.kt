@@ -86,11 +86,12 @@ class Bridge(private val activity: MainActivity, private val web: WebView, priva
         "readSibling" -> content(sibling(File(args.getString(0)), args.getString(1)))
         "history" -> history(File(args.getString(0)))
         "models" -> models(File(args.getString(0)))
-        "blob" -> git.blob(args.getString(0), args.getString(1))
+        "blob" -> git.blob(args.getString(0), args.getString(1), local = args.optBoolean(2))
         "blobSibling" -> git.sibling(args.getString(0), args.getString(1), args.getString(2), args.getString(3))
         "folder" -> JSONArray(storage.modelsBeside(File(args.getString(0))).map { it.path })
         "cacheGet" -> cached(args.getString(0)).takeIf { it.isFile }?.let(::content)
         "cachePut" -> keep(cached(args.getString(0)), uploaded(args.getString(1)))
+        "cacheHas" -> args.getJSONArray(0).let { keys -> JSONArray((0 until keys.length()).map { cached(keys.getString(it)).isFile }) }
         "saveImage" -> storage.savePicture(args.getString(0), uploaded(args.getString(1)))
         "copyImage" -> storage.copyPicture(uploaded(args.getString(0)))
         "reveal" -> storage.showFolder(File(args.getString(0)))
@@ -160,7 +161,10 @@ class Bridge(private val activity: MainActivity, private val web: WebView, priva
 
     private fun keep(file: File, bytes: ByteArray) {
         file.parentFile!!.mkdirs()
-        file.writeBytes(bytes)
+        // Written aside first, so that half a file is never left when Android ends the app.
+        val aside = File(file.path + "." + UUID.randomUUID())
+        aside.writeBytes(bytes)
+        if (!aside.renameTo(file)) throw IOException("Could not keep ${file.name}")
     }
 
     /** Keeps the token only if GitHub accepts it. */

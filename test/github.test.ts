@@ -19,8 +19,8 @@ it('keeps every part of an address', () => {
 it('reads the links people paste', () => {
   expect(gh.readLink('https://github.com/ann/cups.git')).toEqual({ repo: 'ann/cups' })
   expect(gh.readLink('github.com/ann/cups/pull/12/files#diff')).toEqual({ repo: 'ann/cups', pull: 12 })
-  expect(gh.readLink('https://github.com/ann/cups/blob/main/my%20parts/a.STL?raw=true')).toEqual({ repo: 'ann/cups', ref: 'main', path: 'my parts/a.STL' })
-  expect(gh.readLink('https://github.com/ann/cups/tree/dev')).toEqual({ repo: 'ann/cups', ref: 'dev', path: undefined })
+  expect(gh.readLink('https://github.com/ann/cups/blob/main/my%20parts/a.STL?raw=true')).toEqual({ repo: 'ann/cups', ref: 'main', path: 'my parts/a.STL', tail: 'main/my parts/a.STL' })
+  expect(gh.readLink('https://github.com/ann/cups/tree/dev')).toEqual({ repo: 'ann/cups', ref: 'dev', path: undefined, tail: 'dev' })
   for (const t of ['cups', 'https://example.com/ann/cups', 'https://github.com/ann/cups/issues/3']) expect(gh.readLink(t)).toBeNull()
 })
 it('keeps companions inside the repository', () => {
@@ -108,4 +108,11 @@ it('lists the models of a repository once for all its models', async () => {
   expect(list).toEqual({ root: 'github://ann/trees/feature%2Fx', paths: ['a.stl', 'hw/b.stl'], cut: false })
   expect(await gh.files.models(at('hw/b.stl'))).toBe(list)
   expect(ask.github).toHaveBeenCalledTimes(2)
+})
+it('tells a branch with a slash from the folders after it', async () => {
+  ask.github.mockResolvedValue(enc([{ name: 'feature' }, { name: 'feature/lid' }, { name: 'main' }]))
+  const at = async (url: string) => { const { ref, path } = await gh.settle(gh.readLink(url)!); return [ref, path] }
+  expect(await at('https://github.com/ann/cups/blob/feature/lid/parts/a.stl')).toEqual(['feature/lid', 'parts/a.stl'])
+  expect(await at('https://github.com/ann/cups/tree/feature/lid')).toEqual(['feature/lid', undefined])
+  expect(await at('https://github.com/ann/cups/blob/v1.2/a.stl')).toEqual(['v1.2', 'a.stl'])
 })

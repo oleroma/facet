@@ -31,11 +31,15 @@ Sign in with a [token](https://github.com/settings/personal-access-tokens), or o
 | Ctrl+O | Open | Ctrl+Shift+C | Copy picture |
 | F11 | Full screen | | |
 
+### Previews
+
+Every version in the history has a small picture of what it changed. Facet draws the ones on screen first and keeps them in its settings folder, so each is drawn only once. The picture button above the repository's models draws all of them in advance: every version of every model. It can be stopped and goes on later where it was. It never downloads anything, so versions that are only on a server (Git LFS, partial clones) are left out, as are files over 80 MB.
+
 ## Settings
 
 They are in the View panel (V) and are kept between sessions, except those that belong to one file, such as the cut and the limit below which differences are ignored.
 
-- **Look:** Clean (the default: fastest, shows only changes) or Detailed (shadows, corner shading, markers), antialiasing, refining when still, resolution.
+- **Look:** Clean (the default: fastest, shows only changes, and smooths the picture once the view is still) or Detailed (shadows, corner shading, markers), antialiasing, refining when still, resolution.
 - **Light:** environment, brightness, direction, exposure, corner shading, shadows, tone.
 - **Model:** colour, smooth shading, outline edges, wireframe, marking inside-out faces.
 - **Camera and backdrop:** field of view, orthographic, inertia, grid, backdrop, up axis.
@@ -51,7 +55,7 @@ Needs Node.js 22 or newer, and for the Android app JDK 17 and the Android SDK (p
 | --- | --- |
 | `npm install` | Installs the packages |
 | `npm start` | Builds the page and runs the app |
-| `npm test` | Runs the mesh, diff, parser, touch, touchpad, tree, GitHub and git tests |
+| `npm test` | Runs the mesh, diff, parser, preview, touch, touchpad, tree, GitHub and git tests |
 | `npm run typecheck` | Checks the types |
 | `npm run dist` | Makes the installer in `build/release/` (on Linux this needs `wine`) |
 | `npm run build`, then `./gradlew assembleDebug` in `android/` | Makes the APK in `build/android/app/outputs/apk/debug/` |
@@ -73,10 +77,11 @@ Everything built goes in `build/`, which git ignores. The shared pipeline builds
 | `android/app/src/main/java/dev/facet/viewer/` | The Android app around the page: `MainActivity.kt` (the web view, opening and sharing), `Bridge.kt` (what the page may call), `Storage.kt` (files), `GitHistory.kt` and `Lfs.kt` (history), `GitHub.kt` (the token and requests) |
 | `src/github.ts` | GitHub addresses, repositories, history, versions and pull requests; the list of file formats |
 | `src/tree.ts` | Turns the list of a repository's models into folders |
-| `src/store.ts` | App state and actions: opening, comparing, thumbnails, saved settings |
-| `src/engine/` | `parse.ts` (STL, OBJ) and `load.ts` (every format), `mesh.ts` (topology, normals, outline edges), `diff.ts` (the diff itself), `pool.ts` (calls to the worker), `shapes.ts` (shapes for the tests) |
-| `src/workers/worker.ts` | Runs loading and diffing off the main thread |
-| `src/view/` | `viewer.ts` (rendering), `shaders.ts`, `controls.ts` (camera), `pad.ts` (touchpad gestures) |
+| `src/store.ts` | App state and actions: opening, comparing, saved settings |
+| `src/thumbs.ts` | The previews of versions: the cache, the queue, and a whole repository in advance |
+| `src/engine/` | `parse.ts` (STL, OBJ) and `load.ts` (every format), `prepare.ts` (the first steps with any model), `mesh.ts` (topology, normals, outline edges), `diff.ts` (the diff itself), `pool.ts` (calls to the worker), `shapes.ts` (shapes for the tests) |
+| `src/workers/` | Off the main thread: `worker.ts` (loading and diffing), `thumbs.ts` (several of these compare versions for the previews), `painter.ts` (draws the previews) |
+| `src/view/` | `viewer.ts` (the main picture), `painter.ts` (the previews), `parts.ts` (the materials, surfaces and lines of both), `shaders.ts`, `controls.ts` (camera), `pad.ts` (touchpad gestures) |
 | `src/ui/` | Interface: `app.tsx` (panels and keys), `tree.tsx` (the repository on the left), `github.tsx` (the GitHub window), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
 | `packaging/` | Icons and the installer script, used by `electron-builder.yml` |
 | `scripts/` | The sample repository, and package installation for the hooks |

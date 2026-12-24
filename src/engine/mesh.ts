@@ -17,7 +17,7 @@ export interface Topo {
   pos: Float32Array
   /** Unique vertex of each triangle corner. */
   idx: Uint32Array
-  /** Opposite half-edge of each half-edge; -1 at a border, -2 where more than two faces meet. */
+  /** Opposite half-edge of each half-edge; -1 at a border, -2 where more than two faces meet, -3 in a triangle collapsed to a line or point. */
   twin: Int32Array
   faceN: Float32Array
   faceArea: Float32Array
@@ -69,16 +69,18 @@ export class EdgeMap {
     this.head = new Int32Array(size).fill(-1)
     this.next = new Int32Array(n)
     for (let h = 0; h < n; h++) {
-      const k = hash3(idx[h], idx[EdgeMap.nxt(h)], 7) & this.mask
+      const k = EdgeMap.hash(idx[h], idx[EdgeMap.nxt(h)]) & this.mask
       this.next[h] = this.head[k]
       this.head[k] = h
     }
   }
+  /** Keeps edges that are near each other in the file near each other in memory, which a scrambling hash does not. */
+  static hash(u: number, v: number) { return Math.imul(u, 11) + Math.imul(v, 3) }
   static nxt(h: number) { return h % 3 === 2 ? h - 2 : h + 1 }
   static prv(h: number) { return h % 3 === 0 ? h + 2 : h - 1 }
   /** First half-edge u→v, or -1. Pass the last result as `after` for the next one. */
   find(u: number, v: number, after = -1) {
-    let h = after < 0 ? this.head[hash3(u, v, 7) & this.mask] : this.next[after]
+    let h = after < 0 ? this.head[EdgeMap.hash(u, v) & this.mask] : this.next[after]
     while (h >= 0) {
       if (this.idx[h] === u && this.idx[EdgeMap.nxt(h)] === v) return h
       h = this.next[h]
@@ -90,26 +92,30 @@ export class EdgeMap {
 export function weld(flat: Flat): { pos: Float32Array; idx: Uint32Array; nV: number } {
   const { pos, index } = flat
   const n = pos.length / 3
-  const size = tableSize(n)
-  const mask = size - 1
-  const table = new Int32Array(size).fill(-1)
+  // Most formats repeat each vertex about six times, so start small and grow: a table that fits the cache is much faster.
+  let size = tableSize(n / 8), mask = size - 1
+  let table = new Int32Array(size).fill(-1)
   const map = new Uint32Array(n)
-  const out = new Float32Array(pos.length)
+  const out = new Float32Array(pos.length), bits = new Uint32Array(out.buffer)
   let nV = 0
   for (let i = 0; i < n; i++) {
+    const o = nV * 3
     // "+ 0" turns -0 into 0 so both hash the same.
-    const x = pos[i * 3] + 0, y = pos[i * 3 + 1] + 0, z = pos[i * 3 + 2] + 0
-    f32[0] = x; f32[1] = y; f32[2] = z
-    let k = hash3(u32[0], u32[1], u32[2]) & mask
-    let id = -1
+    out[o] = pos[i * 3] + 0; out[o + 1] = pos[i * 3 + 1] + 0; out[o + 2] = pos[i * 3 + 2] + 0
+    const x = bits[o], y = bits[o + 1], z = bits[o + 2]
+    let k = hash3(x, y, z) & mask, id = -1
     while ((id = table[k]) >= 0) {
-      if (out[id * 3] === x && out[id * 3 + 1] === y && out[id * 3 + 2] === z) break
+      if (bits[id * 3] === x && bits[id * 3 + 1] === y && bits[id * 3 + 2] === z) break
       k = (k + 1) & mask
     }
     if (id < 0) {
       id = nV++
       table[k] = id
-      out[id * 3] = x; out[id * 3 + 1] = y; out[id * 3 + 2] = z
+      if (nV * 2 > size) {
+        size *= 2; mask = size - 1
+        table = new Int32Array(size).fill(-1)
+        for (let j = 0; j < nV; j++) { let q = hash3(bits[j * 3], bits[j * 3 + 1], bits[j * 3 + 2]) & mask; while (table[q] >= 0) q = (q + 1) & mask; table[q] = j }
+      }
     }
     map[i] = id
   }
@@ -123,13 +129,17 @@ export function topo(flat: Flat): Topo {
   const nT = idx.length / 3
   const edges = new EdgeMap(idx)
   const twin = new Int32Array(idx.length)
+  const gone = new Uint8Array(nT)
+  for (let f = 0; f < nT; f++) { const a = idx[f * 3], b = idx[f * 3 + 1], c = idx[f * 3 + 2]; if (a === b || b === c || c === a) gone[f] = 1 }
   for (let h = 0; h < idx.length; h++) {
+    if (gone[(h / 3) | 0]) { twin[h] = -3; continue }
     const u = idx[h], v = idx[EdgeMap.nxt(h)]
-    const t = edges.find(v, u)
-    if (t < 0) twin[h] = -1
-    else if (edges.find(v, u, t) >= 0) twin[h] = -2
-    else twin[h] = t
+    let t = -1
+    for (let o = edges.find(v, u); o >= 0; o = edges.find(v, u, o)) if (!gone[(o / 3) | 0]) { if (t >= 0) { t = -2; break } t = o }
+    twin[h] = t
   }
+  // Two faces on one side and one on the other: none of them is a pair.
+  for (let h = 0; h < twin.length; h++) if (twin[h] >= 0 && twin[twin[h]] !== h) twin[h] = -2
   const faceN = new Float32Array(nT * 3)
   const faceArea = new Float32Array(nT)
   const min: [number, number, number] = [Infinity, Infinity, Infinity]
@@ -209,11 +219,16 @@ export function cornerNormals(flat: Flat, t: Topo, crease = 32): Int16Array {
   return out
 }
 
-const sliverSize = (t: Topo) => Math.max(t.diag * 1e-4, Math.max(...t.min.map(Math.abs), ...t.max.map(Math.abs)) * 1e-6)
+export const sliverSize = (t: Topo) => Math.max(t.diag * 1e-4, Math.max(...t.min.map(Math.abs), ...t.max.map(Math.abs)) * 1e-6)
 
 /** Is this face so thin that its normal is mostly rounding noise? */
 function isSliver(t: Topo, f: number, size: number) {
   const { pos: p, idx, faceArea } = t
+  // Nearly every face is far from being one, and that shows without a square root.
+  const a = idx[f * 3] * 3, b = idx[f * 3 + 1] * 3, c = idx[f * 3 + 2] * 3
+  const l = Math.max((p[a] - p[b]) ** 2 + (p[a + 1] - p[b + 1]) ** 2 + (p[a + 2] - p[b + 2]) ** 2, (p[b] - p[c]) ** 2 + (p[b + 1] - p[c + 1]) ** 2 + (p[b + 2] - p[c + 2]) ** 2, (p[c] - p[a]) ** 2 + (p[c + 1] - p[a + 1]) ** 2 + (p[c + 2] - p[a + 2]) ** 2)
+  const d = 4 * faceArea[f] * faceArea[f]
+  if (d > size * size * l * 1.001 || d > 0.0004 * l * l * 1.001) return false
   let long = 0
   for (let k = 0; k < 3; k++) {
     const a = idx[f * 3 + k] * 3, b = idx[f * 3 + ((k + 1) % 3)] * 3
@@ -223,21 +238,29 @@ function isSliver(t: Topo, f: number, size: number) {
   return height <= size && height <= long * 0.02
 }
 
+/** The face whose normal to draw face f with: itself, or for a sliver the proper face beside it. */
+export function properFace(t: Topo, f: number, size: number) {
+  const P = t.pos
+  let g = f
+  for (let step = 0; step < 6 && isSliver(t, g, size); step++) {
+    let best = -1, long = -1
+    for (let h = g * 3; h < g * 3 + 3; h++) {
+      const a = t.idx[h] * 3, b = t.idx[EdgeMap.nxt(h)] * 3, l = Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2])
+      if (l > long && t.twin[h] >= 0 && Math.floor(t.twin[h] / 3) !== f) { long = l; best = t.twin[h] }
+    }
+    if (best < 0) break
+    g = Math.floor(best / 3)
+  }
+  return g
+}
+
 /** The normal of each face, for every corner, packed like cornerNormals. Slivers take theirs from the face beside them. */
 export function facetNormals(t: Topo): Int16Array {
-  const out = new Int16Array(t.nT * 12), size = sliverSize(t), P = t.pos
-  for (let f = 0; f < t.nT; f++) {
-    let g = f
-    for (let step = 0; step < 6 && isSliver(t, g, size); step++) {
-      let best = -1, long = -1
-      for (let h = g * 3; h < g * 3 + 3; h++) {
-        const a = t.idx[h] * 3, b = t.idx[EdgeMap.nxt(h)] * 3, l = Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2])
-        if (l > long && t.twin[h] >= 0 && Math.floor(t.twin[h] / 3) !== f) { long = l; best = t.twin[h] }
-      }
-      if (best < 0) break
-      g = Math.floor(best / 3)
-    }
-    for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) out[f * 12 + c * 4 + k] = t.faceN[g * 3 + k] * 32767
+  const out = new Int16Array(t.nT * 12), size = sliverSize(t), N = t.faceN
+  for (let f = 0, o = 0; f < t.nT; f++, o += 12) {
+    const g = properFace(t, f, size) * 3
+    const x = N[g] * 32767, y = N[g + 1] * 32767, z = N[g + 2] * 32767
+    out[o] = out[o + 4] = out[o + 8] = x; out[o + 1] = out[o + 5] = out[o + 9] = y; out[o + 2] = out[o + 6] = out[o + 10] = z
   }
   return out
 }
@@ -408,7 +431,7 @@ export function featureEdges(t: Topo, angle = 28): Float32Array {
   const out: number[] = []
   for (let h = 0; h < t.idx.length; h++) {
     const o = t.twin[h]
-    if (o >= 0 && o < h) continue
+    if ((o >= 0 && o < h) || o === -3) continue
     const u = t.idx[h], v = t.idx[EdgeMap.nxt(h)]
     if (o === -2 && u > v) continue
     if (features.has(h)) out.push(t.pos[u * 3], t.pos[u * 3 + 1], t.pos[u * 3 + 2], t.pos[v * 3], t.pos[v * 3 + 1], t.pos[v * 3 + 2])
@@ -449,7 +472,7 @@ export function stats(t: Topo): Stats {
     const cx = p[c] - ox, cy = p[c + 1] - oy, cz = p[c + 2] - oz
     vol += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
   }
-  for (let h = 0; h < t.twin.length; h++) if (t.twin[h] < 0) open++
+  for (let h = 0; h < t.twin.length; h++) if (t.twin[h] === -1 || t.twin[h] === -2) open++
   return {
     vertices: t.nV, triangles: t.nT, min: t.min, max: t.max,
     size: [t.max[0] - t.min[0], t.max[1] - t.min[1], t.max[2] - t.min[2]],

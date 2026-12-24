@@ -69,6 +69,7 @@ export function androidHost(): Host {
     folder: call('folder'),
     cacheGet: call('cacheGet'),
     cachePut: (key, data) => call('cachePut')(key, upload(data)),
+    cacheHas: call('cacheHas'),
     saveImage: (name, data) => call('saveImage')(name, upload(data)),
     copyImage: (data) => call('copyImage')(upload(data)),
     reveal: call('reveal'),

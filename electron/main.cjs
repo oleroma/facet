@@ -141,6 +141,7 @@ function start() {
   const roots = new Set()
   const root = (r) => { if (!roots.has(r)) throw new Error('Unknown repository'); return r }
 
+  let writes = 0
   const handlers = {
     ready(e) {
       const { win, st } = of(e)
@@ -165,12 +166,20 @@ function start() {
       if (!isModel(file)) throw new Error('Not a model file')
       if (main) assign(win, file); else st.allowed.add(path.dirname(file))
       const s = await fsp.stat(file)
-      return { data: await fsp.readFile(file), mtime: s.mtimeMs, size: s.size }
+      return { data: await git.smudge(path.dirname(file), await fsp.readFile(file)), mtime: s.mtimeMs, size: s.size }
     },
-    readSibling(e, file, rel) { const { st } = of(e); return fsp.readFile(allow(st, path.join(path.dirname(file), rel))) },
+    async readSibling(e, file, rel) {
+      const { st } = of(e), p = path.resolve(path.dirname(file), rel)
+      try { return await fsp.readFile(allow(st, p)) } catch (err) {
+        const repo = st.allowed.has(path.dirname(file)) && /\.(mtl|bin|png|jpe?g|webp|tga|bmp|gif|ktx2)$/i.test(p) ? await git.info(file) : null
+        const r = repo?.ok ? path.relative(repo.root, p) : '..'
+        if (r.startsWith('..') || path.isAbsolute(r)) throw err
+        return fsp.readFile(p)
+      }
+    },
     async history(_e, file) { const h = await git.history(file); if (h.repo.ok) roots.add(h.repo.root); return h },
     models: (_e, file) => { if (!isModel(file)) throw new Error('Not a model file'); return git.models(file, EXT) },
-    blob: (_e, r, sha) => git.blob(root(r), sha),
+    blob: (_e, r, sha, local) => git.blob(root(r), sha, !!local),
     blobSibling: (_e, r, rev, p, rel) => git.sibling(root(r), rev, p, rel),
     async folder(_e, file) {
       const dir = path.dirname(file)
@@ -181,7 +190,16 @@ function start() {
     async cachePut(_e, key, data) {
       const p = cachePath(key)
       await fsp.mkdir(path.dirname(p), { recursive: true })
-      await fsp.writeFile(p, Buffer.from(data))
+      // Written aside first, so that a crash or a second window never leaves half a file.
+      const aside = `${p}.${process.pid}.${++writes}`
+      await fsp.writeFile(aside, Buffer.from(data))
+      await fsp.rename(aside, p)
+    },
+    /** Which of these are in the cache. */
+    async cacheHas(_e, keys) {
+      const have = new Map()
+      for (const d of new Set(keys.map((k) => path.dirname(cachePath(k))))) have.set(d, new Set(await fsp.readdir(d).catch(() => [])))
+      return keys.map((k) => have.get(path.dirname(cachePath(k))).has(k))
     },
     async saveImage(e, name, data) {
       const { win } = of(e)
@@ -248,5 +266,7 @@ function start() {
     })
     openFile(first)
     updateTray()
+    // Pictures that earlier versions made, which nothing reads any more.
+    fsp.rm(path.join(app.getPath('userData'), 'thumbs', 't5'), { recursive: true, force: true }).catch(() => {})
   })
 }

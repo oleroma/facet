@@ -22,8 +22,9 @@ export async function openGitHub() {
 export const closeGitHub = () => { pages.value = null }
 /** One page back, or closes the window from the first. */
 export function back() { const l = pages.value!; pages.value = l.length > 1 ? l.slice(0, -1) : null }
-const go = (p: Page) => { pages.value = [...pages.value!, p] }
-const swap = (p: Page) => { pages.value = [...pages.value!.slice(0, -1), p] }
+// The window may have been closed while a page was loading.
+const go = (p: Page) => { if (pages.value) pages.value = [...pages.value, p] }
+const swap = (p: Page) => { if (pages.value) pages.value = [...pages.value.slice(0, -1), p] }
 
 /** Runs `get` again whenever `key` changes. */
 function useLoad<T>(key: string, get: () => Promise<T>): { data?: T; error?: string } {
@@ -101,8 +102,9 @@ const holds = (text: string, find: string) => find.toLowerCase().split(/\s+/).ev
 const enterRepo = (r: gh.RepoItem) => go({ at: 'repo', repo: r, tab: 'models', ref: r.branch })
 
 /** Follows a pasted address to the repository, pull request or model it names. */
-async function follow(l: gh.Link) {
+async function follow(link: gh.Link) {
   try {
+    const l = await gh.settle(link)
     if (l.path && l.ref) { openModel(gh.addressOf({ repo: l.repo, ref: l.ref, path: l.path })); return }
     const repo = await gh.repository(l.repo)
     if (l.pull) go({ at: 'pull', repo, pull: await gh.pull(l.repo, l.pull) })

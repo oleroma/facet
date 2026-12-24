@@ -4,6 +4,7 @@ import { Matrix4, Group, Vector3 } from 'three'
 import { host, type History, type Repo, type RepoModels, type Revision } from './host'
 import { files, MODEL, onGitHub, placeOf, refName } from './github'
 import { addressIn } from './tree'
+import * as thumbs from './thumbs'
 import { attachBVH, disposeModel, loadModel, materialChanges } from './engine/load'
 import { Pipe } from './engine/pool'
 import type { Model } from './engine/model'
@@ -16,8 +17,8 @@ export const base = (p: string) => p.split(/[\\/]/).pop()!
 export const sideName = (id: string) => (id === WORK ? currentName() : revisions.value.find((r) => r.hash === id)?.hash.slice(0, 7) ?? (onGitHub(id) ? refName(placeOf(id).ref) : base(id)))
 const currentName = () => (onGitHub(file.value ?? '') ? refName(placeOf(file.value!).ref) : 'Current file')
 
-/** What a comparison needs and nothing else. It is also the fastest to draw: one pass, no shadows. */
-export const CLEAN = { msaa: 4, samples: 1, scale: 1, ao: 0, shadow: false, diffPoints: false, travel: false, pins: false, xrayChanges: false }
+/** What a comparison needs and nothing else. It is also the fastest to draw: no shadows, and a few passes once the view is still. */
+export const CLEAN = { msaa: 4, samples: 8, scale: 1, ao: 0, shadow: false, diffPoints: false, travel: false, pins: false, xrayChanges: false }
 export const DETAILED = { msaa: 4, samples: 24, scale: 1, ao: 0.7, shadow: true, diffPoints: true, travel: true, pins: true, xrayChanges: true }
 
 export const DEFAULTS: ViewSettings = {
@@ -30,12 +31,14 @@ export const DEFAULTS: ViewSettings = {
 /** Reset with each file; the rest is remembered between sessions. */
 const TRANSIENT: (keyof ViewSettings)[] = ['section', 'sectionAt', 'sectionFlip', 'tol', 'range', 'exaggerate', 'blend', 'fade', 'mode', 'bounds', 'backfaces', 'wire']
 
-const LOOK = 2
+const LOOK = 3
 const saved = (() => {
   try {
     const s = JSON.parse(localStorage.getItem('view') ?? '{}')
     // Settings kept by a version from before the clean look would bring the old one back.
-    if (s.look !== LOOK) for (const k in CLEAN) delete s[k]
+    if (!(s.look >= 2)) for (const k in CLEAN) delete s[k]
+    // Until 3, the clean look did not refine a still picture.
+    if (s.look === 2 && s.samples === 1) delete s.samples
     delete s.look
     return s
   } catch { return {} }
@@ -47,6 +50,8 @@ effect(() => {
   for (const k of TRANSIENT) delete s[k]
   try { localStorage.setItem('view', JSON.stringify(s)) } catch { /* private profile */ }
 })
+
+addEventListener('storage', (e) => { if (e.key === 'view' && e.newValue && !file.peek()) { const { look, ...v } = JSON.parse(e.newValue); set(v) } })
 
 export const file = signal<string | null>(null)
 export const model = signal<Model | null>(null)
@@ -82,14 +87,11 @@ export const tree = signal<RepoModels | null>(null)
 export const treeAt = computed(() => tree.value?.paths.find((p) => addressIn(tree.value!.root, p) === file.value) ?? repo.value?.rel)
 export const siblings = signal<string[]>([])
 export const comparing = computed(() => !!diff.value)
-export const thumbs = signal<Record<string, Thumb>>({})
-export interface Thumb { url?: string; add: number; del: number; moved: number; places: number; kind: 'first' | 'same' | 'topo' | 'changed' | 'skipped' | 'failed'; note?: string }
 
 export let viewer: Viewer
-export const setViewer = (v: Viewer) => { viewer = v; effect(() => v.apply(settings.value)) }
+export const setViewer = (v: Viewer) => { viewer = v; thumbs.setOccupied(() => v.controls.busy || !!busy.peek()); effect(() => v.apply(settings.value)) }
 
 const main = new Pipe()
-let bg: Pipe | null = null
 
 let toastTimer = 0
 export function say(text: string, bad = false) {
@@ -103,28 +105,35 @@ export function say(text: string, bad = false) {
 const models = new Map<string, Promise<Model>>()
 let workKey = ''
 let ticket = 0
+let asked = ''
 
 export async function openFile(path: string, reload = false) {
   if (!MODEL.test(path)) { say(`Facet cannot open ${base(path)}`, true); return }
   const my = ++ticket
+  asked = path
   busy.value = { text: `Opening ${base(path)}`, p: 0 }
-  // Asked for early, so that its panel appears together with the model.
+  const reading = files.read(path, true)
+  const past = files.history(path)
+  past.catch(() => {})
   const around = files.models(path).catch(() => null)
   try {
-    const f = await files.read(path, true)
+    const f = await reading
     if (my !== ticket) return
     const key = `${path}|${f.id ?? f.mtime}|${f.size}`
     let shown = false
     const early = (e: Model) => {
       if (my !== ticket || reload) return
       shown = true
+      compareTicket++
       clearCompare()
       viewer.setModel(e)
       requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))
     }
     const m = await loadModel(main, { key, name: base(path), data: f.data, sibling: (r) => files.readSibling(path, r), renderer: viewer.r, early })
     if (my !== ticket) { disposeModel(m); return }
-    const keepOld = reload ? oldId.value : null
+    const keepOld = reload ? oldId.value : null, keepNew = newId.value
+    if (reload && model.value) m.up = model.value.up
+    compareTicket++
     batch(() => {
       clearCompare()
       for (const [k, p] of models) if (!reload || k === workKey) { models.delete(k); p.then(disposeModel, () => {}) }
@@ -134,7 +143,7 @@ export async function openFile(path: string, reload = false) {
       model.value = m
       newId.value = WORK
       if (!reload) {
-        repo.value = null; revisions.value = []; dirty.value = false; thumbs.value = {}; queue.length = 0
+        repo.value = null; revisions.value = []; dirty.value = false; thumbs.clearThumbs()
         set({ section: 'off', sectionAt: 0.5, wire: false, shade: m.textured ? 'original' : settings.value.shade === 'original' ? 'studio' : settings.value.shade })
       }
     })
@@ -143,20 +152,21 @@ export async function openFile(path: string, reload = false) {
     // One frame to draw it, then tell the window it can appear.
     requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))
     around.then((t) => { if (my === ticket) tree.value = t })
-    const history = loadHistory(path, my)
+    const history = loadHistory(past, my)
     attachBVH(main, m).catch(() => {})
     if (!reload) files.folder(path).then((l) => { if (my === ticket) siblings.value = l }).catch(() => {})
+    if (keepOld) compare(keepOld, keepNew)
     await history
-    if (reload) { if (keepOld) compare(keepOld); else say('Reloaded: the file changed on disk') }
+    if (reload && !keepOld && my === ticket) { say('Reloaded: the file changed on disk') }
   } catch (e) {
     if (my === ticket) { busy.value = null; say(clean(e), true); host.shown() }
   }
 }
 const clean = (e: unknown) => ((e as Error)?.message ?? 'Something went wrong while drawing').replace(/^Error invoking remote method '\w+': (Error: )?/, '')
 
-async function loadHistory(path: string, my: number) {
+async function loadHistory(past: Promise<History>, my: number) {
   let h: History
-  try { h = await files.history(path) } catch (e) { h = { repo: { ok: false, reason: 'no-repo', detail: clean(e), root: '', rel: '', branch: '' }, revisions: [], dirty: false } }
+  try { h = await past } catch (e) { h = { repo: { ok: false, reason: 'no-repo', detail: clean(e), root: '', rel: '', branch: '' }, revisions: [], dirty: false } }
   if (my !== ticket) return
   batch(() => { repo.value = h.repo; revisions.value = h.revisions; dirty.value = h.dirty; truncated.value = !!h.truncated })
 }
@@ -165,13 +175,16 @@ async function loadHistory(path: string, my: number) {
 export async function refreshTree() {
   const path = file.value, my = ticket
   if (!path || onGitHub(path)) return
+  const past = files.history(path)
   const t = await files.models(path).catch(() => tree.value)
   if (my === ticket) tree.value = t
+  const h = await past.catch(() => null)
+  if (h && my === ticket && (h.dirty !== dirty.value || h.repo.branch !== repo.value?.branch || h.revisions[0]?.hash !== revisions.value[0]?.hash)) loadHistory(Promise.resolve(h), my)
 }
 
 /** Move to the next or previous model in the same folder. */
 export function step(d: number) {
-  const l = siblings.value, i = l.indexOf(file.value ?? '')
+  const l = siblings.value, i = l.indexOf(asked)
   if (l.length > 1 && i >= 0) openFile(l[(i + d + l.length) % l.length])
 }
 
@@ -184,10 +197,12 @@ function getModel(id: string): Promise<Model> {
     if (r) {
       const root = repo.value!.root
       const data = await files.blob(root, r.blob)
+      if (id !== oldId.value && id !== newId.value) throw new Error('No longer wanted')
       return loadModel(main, { key, name: base(r.path), data, sibling: (rel) => files.blobSibling(root, r.hash, r.path, rel), renderer: viewer.r })
     }
-    const f = await files.read(id, false)
-    return loadModel(main, { key, name: base(id), data: f.data, sibling: (rel) => files.readSibling(id, rel), renderer: viewer.r })
+    const at = id === WORK ? file.value! : id
+    const f = await files.read(at, false)
+    return loadModel(main, { key, name: base(at), data: f.data, sibling: (rel) => files.readSibling(at, rel), renderer: viewer.r })
   })()
   models.set(key, p)
   p.catch(() => models.delete(key))
@@ -205,22 +220,24 @@ export function clearCompare() {
 }
 
 export function stopCompare() {
-  compareTicket++
+  const my = ++compareTicket
   const m = model.value
   clearCompare()
   busy.value = null
   viewer.setDiff(null, null)
-  if (newId.value !== WORK) { newId.value = WORK; getModel(WORK).then((w) => { model.value = w; viewer.setModel(w, true) }) } else if (m) viewer.invalidate(true)
+  newId.value = WORK
+  if (m) getModel(WORK).then((w) => { if (my !== compareTicket || model.value === w) return; w.up = m.up; model.value = w; viewer.setModel(w, true) }, (e) => say(clean(e), true))
 }
 
 let compareTicket = 0
 const evicted = (e: unknown) => /evicted/.test((e as Error)?.message ?? '')
 
 /** Compare `old` with `next`, which is the file on disk unless told otherwise. */
-export async function compare(old: string, next: string = WORK, opt: { align?: boolean } = {}): Promise<void> {
+export async function compare(old: string, next: string = WORK, opt: { align?: boolean; fresh?: boolean } = {}): Promise<void> {
   const my = ++compareTicket
   oldId.value = old
   newId.value = next
+  if (opt.fresh) { models.get(old)?.then(disposeModel, () => {}); models.delete(old) }
   const slow = window.setTimeout(() => { if (my === compareTicket && !busy.value) busy.value = { text: 'Loading that version', p: 0 } }, 120)
   try {
     let [a, b] = await Promise.all([getModel(old), getModel(next)])
@@ -245,6 +262,7 @@ export async function compare(old: string, next: string = WORK, opt: { align?: b
     if (my !== compareTicket) return
     const tol = noiseFloor(d)
     probes = {}
+    a.up = b.up = model.value?.up ?? b.up
     batch(() => {
       if (model.value !== b) { model.value = b; viewer.setModel(b, true) }
       const s = settings.value
@@ -259,7 +277,7 @@ export async function compare(old: string, next: string = WORK, opt: { align?: b
     if (matDiff.value.length && d.maxDev <= tol && a.scene && b.scene) set({ shade: 'original', mode: 'swipe' })
     attachBVH(main, a).catch(() => {}); attachBVH(main, b).catch(() => {})
   } catch (e) {
-    if (my === compareTicket) { clearCompare(); viewer.setDiff(null, null); say(clean(e), true) }
+    if (my === compareTicket) { stopCompare(); say(clean(e), true) }
   } finally {
     clearTimeout(slow)
     if (my === compareTicket) busy.value = null
@@ -304,73 +322,19 @@ export function measureAt(p: Vector3, on: Model): number | null {
 
 // ---- Thumbnails ----------------------------------------------------------------
 
-const queue: number[] = []
-let working = false
-const THUMB_LIMIT = 80 * 1024 * 1024
-/** Versions on GitHub have to be downloaded first. */
-const REMOTE_THUMB_LIMIT = 20 * 1024 * 1024
-
-/** Ask for the picture of a revision; called when its card scrolls into view. */
+/** Ask for the picture of a revision; called when its card comes near the screen. */
 export function wantThumb(i: number) {
-  const r = revisions.value[i]
-  if (!r || thumbs.value[r.hash] || queue.includes(i)) return
-  queue.push(i)
-  if (!working) work()
+  const l = revisions.value
+  if (l[i]) thumbs.wantThumb(repo.value!.root, l[i], l[i + 1], settings.value.smooth)
 }
 
-async function work() {
-  working = true
-  const my = ticket
-  bg ??= new Pipe()
-  const held = new Map<string, Model>()
-  while (queue.length && my === ticket) {
-    // Let the person's own request go first.
-    while (busy.value) await new Promise((r) => setTimeout(r, 80))
-    await viewer.quiet()
-    const i = queue.shift()!
-    const r = revisions.value[i], prev: Revision | undefined = revisions.value[i + 1]
-    if (!r) continue
-    const put = (t: Thumb) => { if (my === ticket) thumbs.value = { ...thumbs.value, [r.hash]: t } }
-    const key = `t5${settings.value.smooth ? 's' : ''}-${r.blob}-${prev?.blob.slice(0, 16) ?? 'first'}`
-    try {
-      const [img, meta] = await Promise.all([host.cacheGet(key + '.webp'), host.cacheGet(key + '.json')])
-      if (img && meta) { put({ ...JSON.parse(new TextDecoder().decode(meta)), url: URL.createObjectURL(new Blob([img as BlobPart], { type: 'image/webp' })) }); continue }
-      const limit = onGitHub(file.value ?? '') ? REMOTE_THUMB_LIMIT : THUMB_LIMIT
-      if (r.size > limit) { put({ add: 0, del: 0, moved: 0, places: 0, kind: 'skipped', note: 'Large file. Select it to load.' }); continue }
-      const root = repo.value!.root
-      const get = async (x: Revision) => {
-        let m = held.get(x.blob)
-        if (!m) { await viewer.quiet(); m = await loadModel(bg!, { key: x.blob, name: base(x.path), data: await files.blob(root, x.blob), sibling: (rel) => files.blobSibling(root, x.hash, x.path, rel), lite: true }); held.set(x.blob, m) }
-        return m
-      }
-      const m = await get(r)
-      let d: DiffResult | null = null, p: Model | null = null, places: Region[] = []
-      if (prev && prev.size <= limit) {
-        try {
-          p = await get(prev)
-          d = await bg.call<DiffResult>('diff', { a: p.key, b: m.key, tol: Math.hypot(...m.stats.size) * 1e-5, budget: 30_000 })
-          await viewer.quiet()
-          places = findRegions(d, noiseFloor(d))
-        } catch { p = null; d = null /* the older version may not load; show this one alone */ }
-      }
-      if (my !== ticket) break
-      const blob = await viewer.thumbnail(m, p, d, places)
-      const t: Thumb = {
-        add: d?.shown.added ?? 0, del: d?.shown.removed ?? 0, moved: d?.shown.moved ?? 0, places: places.length,
-        kind: !prev ? 'first' : !d ? 'failed' : d.identical ? 'same' : places.length ? 'changed' : 'topo',
-      }
-      const data = new Uint8Array(await blob.arrayBuffer())
-      host.cachePut(key + '.webp', data).then(() => host.cachePut(key + '.json', new TextEncoder().encode(JSON.stringify(t)))).catch(() => {})
-      put({ ...t, url: URL.createObjectURL(blob) })
-    } catch (e) {
-      put({ add: 0, del: 0, moved: 0, places: 0, kind: 'failed', note: clean(e) })
-    }
-    // Only neighbours are reused, so two or three models are enough.
-    while (held.size > 3) { const k = held.keys().next().value!; disposeModel(held.get(k)!); held.delete(k) }
-  }
-  for (const m of held.values()) disposeModel(m)
-  working = false
-  if (queue.length) work()
+/** Have the pictures of every version of every model in this repository ready before they are needed. */
+export function prepareRepo() {
+  const t = tree.value
+  if (!t || onGitHub(t.root)) return
+  // The open model first: its versions are the most likely to be looked at next.
+  const at = treeAt.value
+  thumbs.prepareRepo(t.root, at ? [at, ...t.paths.filter((p) => p !== at)] : t.paths, settings.value.smooth)
 }
 
 // ---- Pictures --------------------------------------------------------------------
