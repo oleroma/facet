@@ -1,8 +1,9 @@
 // Application state and the actions that change it. The interface only reads signals and calls these.
 import { batch, computed, effect, signal } from '@preact/signals'
 import { Matrix4, Group, Vector3 } from 'three'
-import { host, type History, type Repo, type Revision } from './host'
+import { host, type History, type Repo, type RepoModels, type Revision } from './host'
 import { files, MODEL, onGitHub, placeOf, refName } from './github'
+import { addressIn } from './tree'
 import { attachBVH, disposeModel, loadModel, materialChanges } from './engine/load'
 import { Pipe } from './engine/pool'
 import type { Model } from './engine/model'
@@ -67,8 +68,18 @@ export const toast = signal<{ text: string; bad?: boolean } | null>(null)
 export const tool = signal<'none' | 'measure'>('none')
 export const holdOld = signal(false)
 export const samples = signal<[number, number]>([0, 0])
-export const panel = signal<{ history: boolean; view: boolean }>((() => { try { return JSON.parse(localStorage.getItem('panels')!) ?? { history: true, view: false } } catch { return { history: true, view: false } } })())
+export interface Panels { tree: boolean; history: boolean; view: boolean }
+/** Screens without room for the picture and a panel on each side. */
+export const SMALL = matchMedia('(max-width: 760px), (max-height: 500px)')
+export const panel = signal<Panels>((() => {
+  const first = { tree: !SMALL.matches, history: true, view: false }
+  try { return { ...first, ...JSON.parse(localStorage.getItem('panels') ?? '{}') } } catch { return first }
+})())
 effect(() => { try { localStorage.setItem('panels', JSON.stringify(panel.value)) } catch { /* fine */ } })
+/** The models of the open file's repository, or null when it is in none. */
+export const tree = signal<RepoModels | null>(null)
+/** The open file's path in the tree. */
+export const treeAt = computed(() => tree.value?.paths.find((p) => addressIn(tree.value!.root, p) === file.value) ?? repo.value?.rel)
 export const siblings = signal<string[]>([])
 export const comparing = computed(() => !!diff.value)
 export const thumbs = signal<Record<string, Thumb>>({})
@@ -97,6 +108,8 @@ export async function openFile(path: string, reload = false) {
   if (!MODEL.test(path)) { say(`Facet cannot open ${base(path)}`, true); return }
   const my = ++ticket
   busy.value = { text: `Opening ${base(path)}`, p: 0 }
+  // Asked for early, so that its panel appears together with the model.
+  const around = files.models(path).catch(() => null)
   try {
     const f = await files.read(path, true)
     if (my !== ticket) return
@@ -129,6 +142,7 @@ export async function openFile(path: string, reload = false) {
     busy.value = null
     // One frame to draw it, then tell the window it can appear.
     requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))
+    around.then((t) => { if (my === ticket) tree.value = t })
     const history = loadHistory(path, my)
     attachBVH(main, m).catch(() => {})
     if (!reload) files.folder(path).then((l) => { if (my === ticket) siblings.value = l }).catch(() => {})
@@ -145,6 +159,14 @@ async function loadHistory(path: string, my: number) {
   try { h = await files.history(path) } catch (e) { h = { repo: { ok: false, reason: 'no-repo', detail: clean(e), root: '', rel: '', branch: '' }, revisions: [], dirty: false } }
   if (my !== ticket) return
   batch(() => { repo.value = h.repo; revisions.value = h.revisions; dirty.value = h.dirty; truncated.value = !!h.truncated })
+}
+
+/** Lists the models again, for those that were added or removed since. */
+export async function refreshTree() {
+  const path = file.value, my = ticket
+  if (!path || onGitHub(path)) return
+  const t = await files.models(path).catch(() => tree.value)
+  if (my === ticket) tree.value = t
 }
 
 /** Move to the next or previous model in the same folder. */

@@ -101,6 +101,22 @@ class GitHistoryTest {
     }
 
     @Test
+    fun `lists every model of the repository, without ignored and deleted ones`() {
+        put(".gitignore", "/out/\n*.off\n")
+        put("top.stl", ""); put("a é/deep/B.STL", ""); put("a é/notes.txt", ""); put("gone.obj", ""); put("docs/x.md", "")
+        commit("models")
+        File(dir, "gone.obj").delete()
+        put("new/fresh.glb", ""); put("out/built.stl", ""); put("own.off", ""); put("other.off", "")
+        put("out/kept.stl", ""); run("add", "-f", "out/kept.stl")
+
+        val all = setOf("top.stl", "a é/deep/B.STL", "new/fresh.glb", "out/kept.stl")
+        assertEquals(all, git.models(File(dir, "a é/deep/B.STL"))!!.paths)
+        // The open file is there even when git ignores it.
+        assertEquals(all + "own.off", git.models(File(dir, "own.off"))!!.paths)
+        assertNull(git.models(File(top, "x.stl")))
+    }
+
+    @Test
     fun `never mixes in the history of a similar model`() {
         val body = { n: Int, own: Int -> (0 until 200).joinToString("") { "v $it ${if (it < own) n else 0} 0\n" } }
         put("cup.obj", body(1, 0)); commit("cup")

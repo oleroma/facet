@@ -85,6 +85,7 @@ class Bridge(private val activity: MainActivity, private val web: WebView, priva
         "read" -> read(File(args.getString(0)), main = args.getBoolean(1))
         "readSibling" -> content(sibling(File(args.getString(0)), args.getString(1)))
         "history" -> history(File(args.getString(0)))
+        "models" -> models(File(args.getString(0)))
         "blob" -> git.blob(args.getString(0), args.getString(1))
         "blobSibling" -> git.sibling(args.getString(0), args.getString(1), args.getString(2), args.getString(3))
         "folder" -> JSONArray(storage.modelsBeside(File(args.getString(0))).map { it.path })
@@ -140,6 +141,12 @@ class Bridge(private val activity: MainActivity, private val web: WebView, priva
             .put("repo", JSONObject().put("ok", true).put("root", repo.root).put("rel", repo.rel).put("branch", repo.branch).put("tracked", repo.tracked).put("web", repo.web ?: JSONObject.NULL))
             .put("revisions", JSONArray(history.revisions.map(::revision)))
             .put("dirty", history.dirty).put("truncated", history.truncated)
+    }
+
+    private fun models(file: File): JSONObject? {
+        if (!storage.canReadAll() || storage.isCopy(file)) return null
+        val models = git.models(file) ?: return null
+        return JSONObject().put("root", models.root).put("paths", JSONArray(models.paths))
     }
 
     private fun revision(r: Revision) = JSONObject()

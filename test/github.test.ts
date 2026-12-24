@@ -99,3 +99,13 @@ it('sends the token to GitHub but not to the server that holds an LFS file', asy
   expect(calls[1]).toEqual(['https://cdn.example.com/x', { headers: { 'X-Key': '1' } }])
   await expect(g.lfs('ann/cups', 'b'.repeat(64), 12)).rejects.toThrow('damaged')
 })
+it('lists the models of a repository once for all its models', async () => {
+  const at = (path: string) => gh.addressOf({ repo: 'ann/trees', ref: 'feature/x', path })
+  ask.github.mockRejectedValueOnce(new Error('500 {}'))
+  await expect(gh.files.models(at('a.stl'))).rejects.toThrow()
+  ask.github.mockResolvedValue(enc({ truncated: false, tree: [{ type: 'blob', path: 'hw/b.stl' }, { type: 'tree', path: 'hw' }, { type: 'blob', path: 'readme.md' }, { type: 'blob', path: 'a.stl' }] }))
+  const list = await gh.files.models(at('a.stl'))
+  expect(list).toEqual({ root: 'github://ann/trees/feature%2Fx', paths: ['a.stl', 'hw/b.stl'], cut: false })
+  expect(await gh.files.models(at('hw/b.stl'))).toBe(list)
+  expect(ask.github).toHaveBeenCalledTimes(2)
+})

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 // @ts-ignore: plain CommonJS module of the main process
 import git from '../electron/git.cjs'
 
@@ -35,6 +35,29 @@ it('follows a file through a rename, in a folder with spaces and accents', async
   await expect(git.sibling(h.repo.root, one.hash, one.path, '../../x')).rejects.toThrow('Outside')
   writeFileSync(f, 'changed')
   expect((await git.history(f)).dirty).toBe(true)
+})
+it('lists every model of the repository, without ignored and deleted ones', async () => {
+  const top = mkdtempSync(join(tmpdir(), 'facet tree ')), at = (p: string) => join(top, ...p.split('/'))
+  const put = (p: string) => { mkdirSync(dirname(at(p)), { recursive: true }); writeFileSync(at(p), '') }
+  const git1 = (...a: string[]) => execFileSync('git', ['-c', 'user.name=Ann', '-c', 'user.email=a@example.com', ...a], { cwd: top })
+  const endings = ['stl', 'obj', 'glb', 'off']
+  const list = async (p: string) => (await git.models(at(p), endings)).paths.sort()
+  git1('init', '-q')
+  for (const p of ['top.stl', 'a é/deep/B.STL', 'a é/notes.txt', 'gone.obj', 'docs/x.md']) put(p)
+  writeFileSync(at('.gitignore'), '/out/\n*.off\n')
+  git1('add', '-A'); git1('commit', '-qm', 'models')
+  rmSync(at('gone.obj'))
+  for (const p of ['new/fresh.glb', 'out/built.stl', 'out/kept.stl', 'own.off', 'other.off']) put(p)
+  git1('add', '-f', 'out/kept.stl')
+  const all = ['a é/deep/B.STL', 'new/fresh.glb', 'out/kept.stl', 'top.stl']
+  expect(await list('a é/deep/B.STL')).toEqual(all)
+  // The open file is there even when git ignores it.
+  expect(await list('own.off')).toEqual([...all, 'own.off'].sort())
+  // A sparse checkout leaves files out that are still in the index.
+  git1('update-index', '--skip-worktree', 'top.stl'); rmSync(at('top.stl'))
+  expect(await list('new/fresh.glb')).not.toContain('top.stl')
+  rmSync(top, { recursive: true })
+  expect(await git.models(join(tmpdir(), 'x.stl'), endings)).toBeNull()
 })
 it('copes with files outside git and files never committed', async () => {
   const out = mkdtempSync(join(tmpdir(), 'plain-'))

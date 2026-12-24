@@ -165,6 +165,21 @@ async function history(file, { limit = 300 } = {}) {
   return { repo: { ...repo, tracked, web: await web }, revisions: live, dirty, truncated: revisions.length >= limit }
 }
 
+/**
+ * Every model in the repository around `file`, as paths from its root, or null when there is none.
+ * `endings` are the file formats. Models that git ignores are left out, except `file` itself.
+ */
+async function models(file, endings) {
+  const repo = await info(file)
+  if (!repo.ok) return null
+  const out = await text(repo.root, ['ls-files', '-z', '-t', '--cached', '--deleted', '--others', '--exclude-standard', '--', ...endings.map((e) => `:(icase)*.${e}`)])
+  const entries = out.split('\0').filter(Boolean).map((s) => ({ tag: s[0], path: s.slice(2) }))
+  // Deleted files, and those that a sparse checkout leaves out, are only in the index.
+  const missing = new Set(entries.filter((e) => e.tag === 'R' || e.tag === 'S').map((e) => e.path))
+  const paths = new Set(entries.map((e) => e.path).filter((p) => !missing.has(p)))
+  return { root: repo.root, paths: [...paths.add(repo.rel)] }
+}
+
 const LFS = Buffer.from('version https://git-lfs.github.com/spec/')
 
 async function smudge(cwd, buf) {
@@ -221,4 +236,4 @@ function watch(file, cb) {
   return () => { clearTimeout(timer); w?.close() }
 }
 
-module.exports = { info, history, blob, sibling, watch, githubToken }
+module.exports = { info, history, models, blob, sibling, watch, githubToken }

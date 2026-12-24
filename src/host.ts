@@ -8,6 +8,9 @@ export interface Revision {
 export interface Repo { ok: boolean; reason?: 'no-git' | 'no-repo' | 'unsafe' | 'no-access' | 'copy'; detail?: string; root: string; rel: string; branch: string; tracked?: boolean; /** The repository's page on GitHub. */ web?: string | null }
 export interface History { repo: Repo; revisions: Revision[]; dirty: boolean; truncated?: boolean }
 
+/** The models of a repository, as paths from its root. */
+export interface RepoModels { root: string; paths: string[]; /** Too many for GitHub to list them all. */ cut?: boolean }
+
 export interface Host {
   platform: string
   ready(): Promise<{ file: string | null; version: string }>
@@ -16,6 +19,8 @@ export interface Host {
   read(file: string, main: boolean): Promise<{ data: Uint8Array; mtime: number; size: number }>
   readSibling(file: string, rel: string): Promise<Uint8Array>
   history(file: string): Promise<History>
+  /** Every model in the repository around a file, or null when there is none. */
+  models(file: string): Promise<RepoModels | null>
   blob(root: string, sha: string): Promise<Uint8Array>
   blobSibling(root: string, rev: string, path: string, rel: string): Promise<Uint8Array>
   folder(file: string): Promise<string[]>
