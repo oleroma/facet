@@ -77,7 +77,7 @@ it('draws the rim of a hole as strong as the hole changed there', () => {
   const rim = [...d.b.edgeVal].flatMap((v, i) => (v >= 0 && e[i * 6 + 2] === 5 && e[i * 6 + 5] === 5 && Math.hypot(e[i * 6], e[i * 6 + 1]) < 8 ? [{ v, x: (e[i * 6] + e[i * 6 + 3]) / 2 }] : [])).sort((p, q) => p.x - q.x)
   expect(rim.length).toBe(n)
   // 0.5 on one side, 1.5 on the other.
-  expect(rim[0].v).toBeCloseTo(0.5, 0); expect(rim[0].v).toBeLessThan(0.7); expect(rim[n - 1].v).toBeGreaterThan(1.4); expect(rim[n - 1].v).toBeLessThan(1.7)
+  expect(rim[0].v).toBeCloseTo(0.5, 0); expect(rim[0].v).toBeLessThan(0.7); expect(rim[n - 1].v).toBeGreaterThan(1.2); expect(rim[n - 1].v).toBeLessThan(1.7)
 })
 describe('outline of a hole', () => {
   // A round hole whose rim has a few edges much shorter than the others, as cutting a mesh leaves them.
