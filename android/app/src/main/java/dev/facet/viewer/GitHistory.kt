@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
 import org.eclipse.jgit.diff.DiffEntry
 import org.eclipse.jgit.diff.RenameDetector
+import org.eclipse.jgit.dircache.DirCacheIterator
 import org.eclipse.jgit.errors.MissingObjectException
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.FileMode
@@ -20,6 +21,7 @@ import org.eclipse.jgit.revwalk.RevCommit
 import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.treewalk.EmptyTreeIterator
+import org.eclipse.jgit.treewalk.FileTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.filter.AndTreeFilter
 import org.eclipse.jgit.treewalk.filter.PathFilter
@@ -34,6 +36,9 @@ data class Revision(
 data class RepoInfo(val root: String, val rel: String, val branch: String, val tracked: Boolean, val web: String?)
 
 data class History(val repo: RepoInfo, val revisions: List<Revision>, val dirty: Boolean, val truncated: Boolean)
+
+/** The models of a repository, as paths from [root]. */
+data class RepoModels(val root: String, val paths: Set<String>)
 
 /** Bytes to send to the page, read only when it asks for them. */
 class Content(val size: Long, val open: () -> InputStream)
@@ -60,6 +65,34 @@ class GitHistory(private val lfs: LfsStore) {
             RepoInfo(repo.workTree.path, rel, branch, state != State.UNTRACKED, repo.webAddress()),
             revisions.filter { it.status != "D" }, state == State.CHANGED, revisions.size >= limit,
         )
+    }
+
+    /**
+     * Every model in the repository around [file], or null when there is none. Models that git ignores
+     * are left out, except [file] itself.
+     */
+    fun models(file: File): RepoModels? {
+        val repo = find(file) ?: return null
+        val own = file.canonicalFile.relativeTo(repo.workTree.canonicalFile).invariantSeparatorsPath
+        val paths = TreeWalk(repo).use { walk ->
+            walk.addTree(DirCacheIterator(repo.readDirCache()))
+            walk.addTree(FileTreeIterator(repo))
+            walk.getTree(DISK, FileTreeIterator::class.java).setDirCacheIterator(walk, INDEX)
+            generateSequence { if (walk.next()) walk else null }.mapNotNull { modelAt(it) }.toSet()
+        }
+        return RepoModels(repo.workTree.path, paths + own)
+    }
+
+    /** The model that [walk] is at, if it is one. Steps into a folder unless git ignores it. */
+    private fun modelAt(walk: TreeWalk): String? {
+        val onDisk = walk.getTree(DISK, FileTreeIterator::class.java) ?: return null
+        val tracked = walk.getTree(INDEX, DirCacheIterator::class.java) != null
+        // Names are cheap to check; the ignore rules are not.
+        val wanted = walk.isSubtree || (walk.getFileMode(DISK).objectType == Constants.OBJ_BLOB && isModel(walk.nameString))
+        if (!wanted || (!tracked && onDisk.isEntryIgnored)) return null
+        if (!walk.isSubtree) return walk.pathString
+        walk.enterSubtree()
+        return null
     }
 
     fun blob(root: String, sha: String): Content {
@@ -244,6 +277,9 @@ class GitHistory(private val lfs: LfsStore) {
     }
 
     companion object {
+        /** The trees that [models] walks side by side. */
+        private const val INDEX = 0
+        private const val DISK = 1
         private const val HISTORY_LIMIT = 300
         private const val LOOSEST_RENAME = 30
         private const val MOSTLY_THE_SAME = 60

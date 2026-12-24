@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { signal } from '@preact/signals'
+import { computed, signal } from '@preact/signals'
 import {
   Blend, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns2, Copy, Crosshair, Eye, FolderOpen, GitBranch, GitCommitHorizontal, Grid3x3, House, History as HistoryIcon, Image as ImageIcon, Layers, Maximize, Moon,
-  Move3d, PanelRight, RotateCcw, Ruler, Scissors, SlidersHorizontal, SplitSquareHorizontal, Sun, Thermometer, Triangle, X, Zap, CircleAlert, Spline, Expand, ExternalLink, FolderKey, FolderGit2,
+  Move3d, PanelLeft, PanelRight, RotateCcw, Ruler, Scissors, SlidersHorizontal, SplitSquareHorizontal, Sun, Thermometer, Triangle, X, Zap, CircleAlert, Spline, Expand, ExternalLink, FolderKey, FolderGit2,
 } from 'lucide-preact'
 import * as st from '../store'
 import { set, settings } from '../store'
@@ -12,6 +12,7 @@ import { HOME, Viewer, type Mode, type Shade } from '../view/viewer'
 import { Overlay, kindName, points } from './overlay'
 import { ago, bytes, Checks, int, num, Seg, Slider, Tip, Toggle } from './bits'
 import { GitHubWindow, back as githubBack, openGitHub, pages as githubPages } from './github'
+import { TreePanel } from './tree'
 import { onGitHub, placeOf } from '../github'
 
 const MODES: [Mode, string, any, string][] = [
@@ -25,16 +26,27 @@ const MODES: [Mode, string, any, string][] = [
 ]
 const SHADES: [Shade, string][] = [['original', 'Original'], ['studio', 'Studio'], ['clay', 'Clay'], ['metal', 'Metal'], ['zebra', 'Zebra'], ['normals', 'Normals'], ['flat', 'Flat'], ['xray', 'X-ray']]
 
-/** Screens without room for the picture and both panels side by side. */
-const SMALL = matchMedia('(max-width: 760px), (max-height: 500px)')
-const small = signal(SMALL.matches)
-SMALL.addEventListener('change', () => { small.value = SMALL.matches; if (small.value) st.panel.value = { ...st.panel.value, view: false } })
+const small = signal(st.SMALL.matches)
+st.SMALL.addEventListener('change', () => { small.value = st.SMALL.matches; if (small.value) st.panel.value = { ...st.panel.value, view: false, tree: false } })
+/** Windows without room for the picture and three panels: the repository and the view settings take turns. */
+const NARROW = matchMedia('(max-width: 1100px)')
+const makeRoom = () => { if (NARROW.matches && st.panel.value.view && st.panel.value.tree) st.panel.value = { ...st.panel.value, view: false } }
+NARROW.addEventListener('change', makeRoom)
+makeRoom()
+
+/** The panels to show. A small screen has room for one, the last one asked for. */
+const shown = computed<st.Panels>(() => {
+  const p = st.panel.value, has = !!st.model.value
+  const tree = has && p.tree && !!st.tree.value, view = has && p.view
+  return { tree, view, history: has && p.history && !(small.value && (view || tree)) }
+})
 
 /** What the Back gesture and Esc close, from the front layer to the back. */
 function closeTop(): (() => void) | null {
   if (githubPages.value) return githubBack
   if (st.tool.value !== 'none') return measure
-  if (small.value && st.panel.value.view && st.model.value) return () => toggle('view')
+  if (small.value && shown.value.view) return () => toggle('view')
+  if (small.value && shown.value.tree) return () => toggle('tree')
   if (st.comparing.value) return st.stopCompare
   return null
 }
@@ -71,16 +83,18 @@ export function App() {
     addEventListener('dragover', over); addEventListener('drop', drop); addEventListener('dragleave', out)
     addEventListener('keydown', keys); addEventListener('keyup', keyUp)
     addEventListener('blur', () => hold(false))
+    addEventListener('focus', st.refreshTree)
   }, [])
   const closes = !!closeTop()
   useEffect(() => { host.phone?.handlesBack(closes) }, [closes])
   const s = settings.value
   useEffect(() => { document.documentElement.dataset.theme = s.dark ? 'dark' : 'light'; host.titleBar(s.dark) }, [s.dark])
   const has = !!st.model.value
-  const p = st.panel.value
+  const p = shown.value
   return (
-    <div class={`app ${has && st.comparing.value ? 'comparing' : ''} ${has && p.history && !(small.value && p.view) ? 'with-history' : ''} ${has && p.view ? 'with-view' : ''}`}>
+    <div class={`app ${has && st.comparing.value ? 'comparing' : ''} ${p.tree || p.history || p.view ? 'with-panel' : ''}`}>
       <Title />
+      {p.tree && <TreePanel />}
       <main>
         <canvas ref={canvas} />
         <div class="stage" ref={stage} />
@@ -95,8 +109,8 @@ export function App() {
         {st.toast.value && <div class={`toast ${st.toast.value.bad ? 'bad' : ''}`} role="alert">{st.toast.value.bad && <CircleAlert size={16} />}{st.toast.value.text}<button aria-label="Dismiss" onClick={() => { st.toast.value = null }}><X size={14} /></button></div>}
         {drag && !host.phone && <div class="drop">{has ? 'Drop to open. Hold Ctrl to compare with the open model.' : 'Drop to open'}</div>}
       </main>
-      {has && p.view && <ViewPanel />}
-      {has && p.history && !(small.value && p.view) && <HistoryPanel />}
+      {p.view && <ViewPanel />}
+      {p.history && <HistoryPanel />}
       <GitHubWindow />
     </div>
   )
@@ -123,7 +137,7 @@ function keys(e: KeyboardEvent) {
   if (cmp && /^[1-7]$/.test(k)) { setMode(MODES[+k - 1][0]); return }
   const act: Record<string, () => void> = {
     f: () => st.viewer.frame(), e: () => set({ edges: !s.edges }), w: () => set({ wire: !s.wire }), g: () => set({ grid: !s.grid }), o: () => set({ ortho: !s.ortho }), b: () => set({ bounds: !s.bounds }),
-    x: () => set({ section: s.section === 'off' ? 'x' : 'off' }), m: measure, h: () => toggle('history'), v: () => toggle('view'), s: () => cycleShade(e.shiftKey ? -1 : 1),
+    x: () => set({ section: s.section === 'off' ? 'x' : 'off' }), m: measure, t: () => toggle('tree'), h: () => toggle('history'), v: () => toggle('view'), s: () => cycleShade(e.shiftKey ? -1 : 1),
     n: () => st.goRegion(st.picked.value + 1), p: () => st.goRegion(st.picked.value < 0 ? -1 : st.picked.value - 1),
     arrowdown: () => stepRev(1), arrowup: () => stepRev(-1), arrowright: () => st.step(1), arrowleft: () => st.step(-1),
     escape: () => closeTop()?.(),
@@ -133,11 +147,12 @@ function keys(e: KeyboardEvent) {
 }
 const pickFile = async () => { try { const f = await host.open(); if (f) st.openFile(f) } catch (e) { st.say((e as Error).message, true) } }
 const pickOther = async () => { const f = await host.open(); if (f) st.compare(f) }
-function toggle(k: 'history' | 'view') {
-  const p = st.panel.value
-  // A small screen shows one panel at a time.
-  if (small.value && k === 'history' && p.view) st.panel.value = { history: true, view: false }
-  else st.panel.value = { ...p, [k]: !p[k] }
+function toggle(k: keyof st.Panels) {
+  if (k === 'tree' && !st.tree.value) return
+  const p = st.panel.value, on = !shown.value[k]
+  if (small.value) st.panel.value = { history: k === 'history' ? on : p.history, view: k === 'view' && on, tree: k === 'tree' && on }
+  else if (NARROW.matches && on && k !== 'history') st.panel.value = { ...p, view: k === 'view', tree: k === 'tree' }
+  else st.panel.value = { ...p, [k]: on }
 }
 const measure = () => { const on = st.tool.value === 'measure'; st.tool.value = on ? 'none' : 'measure'; points.value = [] }
 const cycleShade = (d: number) => { const l = SHADES.filter(([x]) => x !== 'original' || st.model.value?.scene).map((x) => x[0]); setShade(l[(l.indexOf(settings.value.shade) + d + l.length) % l.length]) }
@@ -159,11 +174,12 @@ function stepRev(d: number) {
 }
 
 function Title() {
-  const historyOn = st.panel.value.history && !(small.value && st.panel.value.view)
+  const p = shown.value
   const f = st.file.value, r = st.repo.value, s = settings.value
   return (
     <header>
       <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2 21 7v10l-9 5-9-5V7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M12 12v10l9-5V7z" fill="var(--add)" /><path d="M12 12 3 7v10l9 5z" fill="var(--del)" /></svg></span>
+      {st.tree.value && <button class={`ico ${p.tree ? 'on' : ''}`} aria-pressed={p.tree} aria-label="Models in this repository" title="Models in this repository (T)" onClick={() => toggle('tree')}><PanelLeft size={16} /></button>}
       <button class="ghosty" onClick={pickFile} title="Open a model (Ctrl+O)"><FolderOpen size={15} /><span>Open</span></button>
       <button class="ghosty" onClick={openGitHub} title="Open a model from GitHub"><FolderGit2 size={15} /><span>GitHub</span></button>
       <div class="crumb">
@@ -174,8 +190,8 @@ function Title() {
       <nav>
         {st.siblings.value.length > 1 && <span class="folder"><button aria-label="Previous model in this folder" title="Previous model in this folder (←)" onClick={() => st.step(-1)}><ChevronLeft size={16} /></button>{st.siblings.value.indexOf(f!) + 1} of {st.siblings.value.length}<button aria-label="Next model in this folder" title="Next model in this folder (→)" onClick={() => st.step(1)}><ChevronRight size={16} /></button></span>}
         <button class="ico theme" aria-label={s.dark ? 'Light theme' : 'Dark theme'} title={s.dark ? 'Light theme' : 'Dark theme'} onClick={() => set({ dark: !s.dark })}>{s.dark ? <Sun size={16} /> : <Moon size={16} />}</button>
-        {f && <><button class={`ico ${st.panel.value.view ? 'on' : ''}`} aria-pressed={st.panel.value.view} aria-label="View settings" title="View settings (V)" onClick={() => toggle('view')}><SlidersHorizontal size={16} /></button>
-          <button class={`ico ${historyOn ? 'on' : ''}`} aria-pressed={historyOn} aria-label="History" title="History (H)" onClick={() => toggle('history')}><PanelRight size={16} /></button></>}
+        {f && <><button class={`ico ${p.view ? 'on' : ''}`} aria-pressed={p.view} aria-label="View settings" title="View settings (V)" onClick={() => toggle('view')}><SlidersHorizontal size={16} /></button>
+          <button class={`ico ${p.history ? 'on' : ''}`} aria-pressed={p.history} aria-label="History" title="History (H)" onClick={() => toggle('history')}><PanelRight size={16} /></button></>}
       </nav>
     </header>
   )

@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+
+vi.mock('../src/host', () => ({ host: {} }))
 import { addressIn, folderTree, holdsPath, repoName } from '../src/tree'
 
 it('sorts folders and models by name, numbers in counting order', () => {

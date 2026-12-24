@@ -7,6 +7,7 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 ## Using it
 
 - Open a file with the Open button, by dropping it on the window, or by making Facet the default viewer (View settings, App).
+- The panel on the left shows the repository as a tree of the folders that hold models. Click a model to open it. Models that git ignores are left out.
 - Pick a version in the history to compare it with the current file, "What this commit changed" to see one commit, or "Compare with" for any other file. Dropping a file with Ctrl held compares it too.
 - Seven ways to compare: Changes, Heatmap, Overlay, Swipe, Side by side, Morph and Blink.
 - On Android, also open or share a model to Facet from another app. A copy handed over by another app has no history; opening the file with Facet's own Open button has.
@@ -26,7 +27,7 @@ Sign in with a [token](https://github.com/settings/personal-access-tokens), or o
 | O / B | Orthographic / dimensions | N / P | Next / previous change |
 | X / M | Cut open / measure | Up / Down | Newer / older version |
 | S / Shift+S | Next / previous shading | Left / Right | Previous / next model in the folder |
-| H / V | History / view settings | Esc | Stop measuring or comparing |
+| T / H / V | Repository / history / view settings | Esc | Stop measuring or comparing |
 | Ctrl+O | Open | Ctrl+Shift+C | Copy picture |
 | F11 | Full screen | | |
 
@@ -50,7 +51,7 @@ Needs Node.js 22 or newer, and for the Android app JDK 17 and the Android SDK (p
 | --- | --- |
 | `npm install` | Installs the packages |
 | `npm start` | Builds the page and runs the app |
-| `npm test` | Runs the mesh, diff, parser, touch, touchpad, GitHub and git tests |
+| `npm test` | Runs the mesh, diff, parser, touch, touchpad, tree, GitHub and git tests |
 | `npm run typecheck` | Checks the types |
 | `npm run dist` | Makes the installer in `build/release/` (on Linux this needs `wine`) |
 | `npm run build`, then `./gradlew assembleDebug` in `android/` | Makes the APK in `build/android/app/outputs/apk/debug/` |
@@ -64,18 +65,19 @@ Everything built goes in `build/`, which git ignores. The shared pipeline builds
 | Path | What is there |
 | --- | --- |
 | `electron/main.cjs` | Main process: windows, tray, file access, what the page may read |
-| `electron/git.cjs` | Git: history of a file across renames, old versions, LFS, watching the file |
+| `electron/git.cjs` | Git: history of a file across renames, old versions, the models of a repository, LFS, watching the file |
 | `electron/github.cjs` | GitHub on Windows: keeps the token and sends the page's requests |
 | `electron/touchpad.cjs` | Reads the fingers on a precision touchpad from Windows |
 | `electron/preload.cjs`, `src/host.ts` | The bridge between the page and the main process |
 | `src/host-android.ts` | The same bridge on Android |
 | `android/app/src/main/java/dev/facet/viewer/` | The Android app around the page: `MainActivity.kt` (the web view, opening and sharing), `Bridge.kt` (what the page may call), `Storage.kt` (files), `GitHistory.kt` and `Lfs.kt` (history), `GitHub.kt` (the token and requests) |
 | `src/github.ts` | GitHub addresses, repositories, history, versions and pull requests; the list of file formats |
+| `src/tree.ts` | Turns the list of a repository's models into folders |
 | `src/store.ts` | App state and actions: opening, comparing, thumbnails, saved settings |
 | `src/engine/` | `parse.ts` (STL, OBJ) and `load.ts` (every format), `mesh.ts` (topology, normals, outline edges), `diff.ts` (the diff itself), `pool.ts` (calls to the worker), `shapes.ts` (shapes for the tests) |
 | `src/workers/worker.ts` | Runs loading and diffing off the main thread |
 | `src/view/` | `viewer.ts` (rendering), `shaders.ts`, `controls.ts` (camera), `pad.ts` (touchpad gestures) |
-| `src/ui/` | Interface: `app.tsx` (panels and keys), `github.tsx` (the GitHub window), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
+| `src/ui/` | Interface: `app.tsx` (panels and keys), `tree.tsx` (the repository on the left), `github.tsx` (the GitHub window), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
 | `packaging/` | Icons and the installer script, used by `electron-builder.yml` |
 | `scripts/` | The sample repository, and package installation for the hooks |
 | `test/` | Tests of the page and the Windows app; the Android app's are in `android/app/src/test/` |
