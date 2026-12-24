@@ -1,6 +1,6 @@
 // Models that live on GitHub and were never copied here. A model has an address, github://owner/name/ref/path,
 // which works wherever the app takes a file path. The rules for its history are those of electron/git.cjs.
-import { host, type History, type Repo, type Revision } from './host'
+import { host, type History, type Repo, type RepoModels, type Revision } from './host'
 
 const PREFIX = 'github://'
 /** Files that a git repository may hold on GitHub are smaller than this; LFS files are not counted. */
@@ -184,6 +184,21 @@ async function history(address: string): Promise<History> {
   return { repo: at, revisions, dirty: false, truncated: more }
 }
 
+// ---- Every model of a repository ----
+
+/** The last list. Opening the next model of the same repository needs no new request. */
+let listed: { root: string; models: Promise<RepoModels> } | null = null
+
+function modelsAround(address: string): Promise<RepoModels> {
+  const { repo, ref } = placeOf(address)
+  const root = `${PREFIX}${repo}/${encodeURIComponent(ref)}`
+  if (listed?.root === root) return listed.models
+  const models = modelsIn(repo, ref).then(({ list, cut }) => ({ root, paths: list.map((m) => m.path), cut }))
+  const mine = (listed = { root, models })
+  models.catch(() => { if (listed === mine) listed = null })
+  return models
+}
+
 // ---- The app's file calls, for paths on disk and addresses on GitHub alike ----
 
 export const files = {
@@ -195,6 +210,7 @@ export const files = {
   },
   readSibling: (path: string, rel: string) => (onGitHub(path) ? companion(placeOf(path), rel) : host.readSibling(path, rel)),
   history: (path: string) => (onGitHub(path) ? history(path) : host.history(path)),
+  models: (path: string): Promise<RepoModels | null> => (onGitHub(path) ? modelsAround(path) : host.models(path)),
   blob: (root: string, sha: string) => (onGitHub(root) ? blob(root.slice(PREFIX.length), sha) : host.blob(root, sha)),
   blobSibling: (root: string, rev: string, path: string, rel: string) => (onGitHub(root) ? companion({ repo: root.slice(PREFIX.length), ref: rev, path }, rel) : host.blobSibling(root, rev, path, rel)),
   async folder(path: string): Promise<string[]> {
@@ -206,7 +222,7 @@ export const files = {
   },
 }
 
-const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+export const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 export const MODEL = /\.(stl|obj|glb|gltf|ply|3mf|fbx|dae|off|3ds|amf|wrl)$/i
 
 // ---- Browsing ----

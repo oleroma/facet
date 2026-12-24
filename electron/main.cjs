@@ -169,6 +169,7 @@ function start() {
     },
     readSibling(e, file, rel) { const { st } = of(e); return fsp.readFile(allow(st, path.join(path.dirname(file), rel))) },
     async history(_e, file) { const h = await git.history(file); if (h.repo.ok) roots.add(h.repo.root); return h },
+    models: (_e, file) => { if (!isModel(file)) throw new Error('Not a model file'); return git.models(file, EXT) },
     blob: (_e, r, sha) => git.blob(root(r), sha),
     blobSibling: (_e, r, rev, p, rel) => git.sibling(root(r), rev, p, rel),
     async folder(_e, file) {
