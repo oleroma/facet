@@ -1,0 +1,42 @@
+name: Tools
+description: What the CI machine needs before the hooks run, for fallback.yml and cache.yml
+inputs:
+  part:
+    description: The part this machine builds, in a repo that shares a build among several
+    default: ""
+outputs:
+  node-cache-hit:
+    description: Whether npm's and Electron's downloads were all in the cache
+    value: ${{ steps.node.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version: 24
+    - id: node
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          ~/AppData/Local/npm-cache
+          ~/AppData/Local/electron/Cache
+          ~/AppData/Local/electron-builder/Cache
+        key: node-${{ hashFiles('package-lock.json') }}
+        restore-keys: node-
+    - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+      with:
+        distribution: temurin
+        java-version: 17
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+      with:
+        packages: "platforms;android-36 build-tools;36.0.0"
+    - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      with:
+        cache-provider: basic
+    # Gradle's build cache, saved by every run so the next build reuses the newest outputs. The
+    # basic cache above is keyed by the build files, so its build cache goes stale.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.gradle/caches/build-cache-1
+        key: gradle-build-cache-${{ github.run_id }}
+        restore-keys: gradle-build-cache-
