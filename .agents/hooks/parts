@@ -1,4 +1,5 @@
-#!/usr/bin/env bash
-# The parts a build makes: the Windows installer and the Android APK.
-echo exe
-echo apk
+# The files of each app: exe is the Windows installer, apk is the Android app.
+# "<files> <app> ...": the first line that matches a changed file counts, "*" also matches "/" and "-" is no app.
+# Pipeline files and docs count for no app; a branch that changed no app builds all of them.
+# Both show the same page, so every build makes both.
+*  exe apk
