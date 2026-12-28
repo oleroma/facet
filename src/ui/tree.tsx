@@ -1,5 +1,5 @@
 // The panel on the left: the models of the open file's repository, in their folders.
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { signal } from '@preact/signals'
 import { Box, ChevronRight, Folder as FolderIcon, ImageDown } from 'lucide-preact'
 import * as st from '../store'
@@ -18,14 +18,21 @@ const chosen = signal<{ root: string; open: Record<string, boolean> }>({ root: '
 
 /** What is searched for, in the repository at `root`. */
 const search = signal({ root: '', text: '' })
-/** Set to move the keyboard to the search field, which may only show a moment later. */
-export const finding = signal(false)
+/** The search field while the panel shows, and whether to go to it as soon as it does. */
+const field: { current: HTMLInputElement | null } = { current: null }
+let finding = false
+
+/** Moves the keyboard to the search. At once if it can, or the first letters typed would act as shortcuts. */
+export function goFind() {
+  finding = !field.current
+  field.current?.focus()
+  field.current?.select()
+}
 
 export function TreePanel() {
   const { root, paths, cut } = st.tree.value!
   const at = st.treeAt.value ?? ''
   const list = useRef<HTMLDivElement>(null)
-  const field = useRef<HTMLInputElement>(null)
   const text = search.value.root === root ? search.value.text : '', searching = !!text.trim()
   const found = useMemo(() => (searching ? findModels(paths, text.trim()) : paths), [paths, text])
   const all = useMemo(() => folderTree(searching ? found.slice(0, MOST_FOUND) : found), [found])
@@ -46,7 +53,7 @@ export function TreePanel() {
   useEffect(() => { chosen.value = { root, open: Object.fromEntries(Object.entries(byHand).filter(([f, open]) => open || !holdsPath(f, at))) } }, [root, at])
   useEffect(() => { list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' }) }, [root, at, searching])
   useEffect(() => { list.current?.querySelector('.marked')?.scrollIntoView({ block: 'nearest' }) }, [marked])
-  useEffect(() => { if (finding.value) { finding.value = false; field.current!.focus(); field.current!.select() } }, [finding.value])
+  useLayoutEffect(() => { if (finding) goFind() }, [])
   const open = (p: string) => { if (p !== at) st.openFile(addressIn(root, p)) }
   const move = (d: number) => { setShut([]); setMark(Math.max(0, Math.min(order.length - 1, order.indexOf(marked) + d))) }
   const typed = (e: KeyboardEvent) => {

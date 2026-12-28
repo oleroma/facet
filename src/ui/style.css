@@ -194,7 +194,7 @@ aside { background: var(--panel); border-left: 1px solid var(--line); display: f
 .place span { flex: 1; display: grid; } .place strong { font-weight: 550; } .place em { font-style: normal; font-variant-numeric: tabular-nums; } .place > i { position: absolute; left: 10px; bottom: 4px; height: 2px; max-width: calc(100% - 20px); background: var(--c); border-radius: 1px; opacity: .7; }
 
 /* The repository's models */
-.tree { border-left: 0; border-right: 1px solid var(--line); }
+aside.tree { border-left: 0; border-right: 1px solid var(--line); }
 .tree .tabs { gap: 8px; min-height: 45px; } .tree .tabs > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ahead { position: relative; display: flex; align-items: center; gap: 8px; padding: 7px 8px 8px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .ahead span { flex: 1; } .ahead button { color: var(--ink); padding: 2px 7px; border-radius: 5px; } .ahead button:hover { background: var(--hover); }

@@ -12,7 +12,7 @@ import { HOME, Viewer, type Mode, type Shade } from '../view/viewer'
 import { Overlay, kindName, points } from './overlay'
 import { ago, bytes, Checks, int, num, Seg, Slider, Tip, Toggle } from './bits'
 import { GitHubWindow, back as githubBack, openGitHub, pages as githubPages } from './github'
-import { finding, TreePanel } from './tree'
+import { goFind, TreePanel } from './tree'
 import { Grip, panelWidths } from './grip'
 import type { Panel } from './place'
 import { onGitHub, placeOf } from '../github'
@@ -135,7 +135,7 @@ function keys(e: KeyboardEvent) {
   if (e.ctrlKey && e.shiftKey && letter(e) === 'c') { e.preventDefault(); st.snapshot(true, 1); return }
   if (e.key === 'F11') { host.fullscreen(); return }
   if (githubPages.value) { if (e.key === 'Escape') githubBack(); return }
-  if (e.ctrlKey && letter(e) === 'f') { e.preventDefault(); if (st.model.value && st.tree.value) { if (!shown.value.tree) toggle('tree'); finding.value = true } return }
+  if (e.ctrlKey && letter(e) === 'f') { e.preventDefault(); if (st.model.value && st.tree.value) { if (!shown.value.tree) toggle('tree'); goFind() } return }
   if (e.ctrlKey || e.metaKey || e.altKey || !st.model.value) return
   const kind = t.tagName === 'INPUT' ? (t as HTMLInputElement).type : ''
   // What is typed into the search is not a shortcut.
