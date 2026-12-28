@@ -10,6 +10,8 @@ export interface History { repo: Repo; revisions: Revision[]; dirty: boolean; tr
 
 /** The models of a repository, as paths from its root. */
 export interface RepoModels { root: string; paths: string[]; /** Too many for GitHub to list them all. */ cut?: boolean }
+/** The models that differ from the last commit, by their path from the root: never committed, or changed since. */
+export interface RepoChanges { root: string; files: Record<string, 'new' | 'changed'> }
 
 export interface Host {
   platform: string
@@ -21,6 +23,7 @@ export interface Host {
   history(file: string): Promise<History>
   /** Every model in the repository around a file, or null when there is none. */
   models(file: string): Promise<RepoModels | null>
+  changes(file: string): Promise<RepoChanges | null>
   /** `local` refuses what would have to be downloaded first. */
   blob(root: string, sha: string, local?: boolean): Promise<Uint8Array>
   blobSibling(root: string, rev: string, path: string, rel: string): Promise<Uint8Array>

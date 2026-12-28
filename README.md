@@ -7,7 +7,7 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 ## Using it
 
 - Open a file with the Open button, by dropping it on the window, or by making Facet the default viewer (View settings, App).
-- The panel on the left shows the repository as a tree of the folders that hold models. Click a model to open it. Models that git ignores are left out. Type in "Find a model" to search them by file or folder name; Up, Down and Enter open one.
+- The panel on the left shows the repository as a tree of the folders that hold models. Click a model to open it. Models that git ignores are left out. Names in green are not committed yet, names in yellow have changed since the last commit. Type in "Find a model" to search them by file or folder name; Up, Down and Enter open one.
 - Drag the edge of a side panel to resize it, or double-click the edge to reset it.
 - Pick a version in the history to compare it with the current file, "What this commit changed" to see one commit, or "Compare with" for any other file. Dropping a file with Ctrl held compares it too.
 - Seven ways to compare: Changes, Heatmap, Overlay, Swipe, Side by side, Morph and Blink.

@@ -1,7 +1,7 @@
 // Application state and the actions that change it. The interface only reads signals and calls these.
 import { batch, computed, effect, signal } from '@preact/signals'
 import { Matrix4, Group, Vector3 } from 'three'
-import { host, type History, type Repo, type RepoModels, type Revision } from './host'
+import { host, type History, type Repo, type RepoChanges, type RepoModels, type Revision } from './host'
 import { files, MODEL, onGitHub, placeOf, refName } from './github'
 import { addressIn } from './tree'
 import * as thumbs from './thumbs'
@@ -85,6 +85,8 @@ effect(() => { try { localStorage.setItem('panels', JSON.stringify(panel.value))
 export const tree = signal<RepoModels | null>(null)
 /** The open file's path in the tree. */
 export const treeAt = computed(() => tree.value?.paths.find((p) => addressIn(tree.value!.root, p) === file.value) ?? repo.value?.rel)
+/** Which of them are not as they were last committed. It comes after the list, because git may have to read big files for it. */
+export const changes = signal<RepoChanges | null>(null)
 export const siblings = signal<string[]>([])
 export const comparing = computed(() => !!diff.value)
 
@@ -152,6 +154,7 @@ export async function openFile(path: string, reload = false) {
     // One frame to draw it, then tell the window it can appear.
     requestAnimationFrame(() => requestAnimationFrame(() => host.shown()))
     around.then((t) => { if (my === ticket) tree.value = t })
+    loadChanges(path)
     const history = loadHistory(past, my)
     attachBVH(main, m).catch(() => {})
     if (!reload) files.folder(path).then((l) => { if (my === ticket) siblings.value = l }).catch(() => {})
@@ -171,10 +174,18 @@ async function loadHistory(past: Promise<History>, my: number) {
   batch(() => { repo.value = h.repo; revisions.value = h.revisions; dirty.value = h.dirty; truncated.value = !!h.truncated })
 }
 
+let changesTicket = 0
+async function loadChanges(path: string) {
+  const my = ++changesTicket
+  const c = await files.changes(path).catch(() => null)
+  if (my === changesTicket) changes.value = c
+}
+
 /** Lists the models again, for those that were added or removed since. */
 export async function refreshTree() {
   const path = file.value, my = ticket
   if (!path || onGitHub(path)) return
+  loadChanges(path)
   const past = files.history(path)
   const t = await files.models(path).catch(() => tree.value)
   if (my === ticket) tree.value = t

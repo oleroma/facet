@@ -13,6 +13,8 @@ const OPEN_ALL = 200
 /** A search shows this many models at most, so that typing stays quick in a repository of any size. */
 const MOST_FOUND = 200
 
+const CHANGE = { new: 'Not committed yet', changed: 'Changed since the last commit' }
+
 /** The folders that were opened or closed by hand, in the repository at `root`. */
 const chosen = signal<{ root: string; open: Record<string, boolean> }>({ root: '', open: {} })
 
@@ -32,6 +34,7 @@ export function goFind() {
 export function TreePanel() {
   const { root, paths, cut } = st.tree.value!
   const at = st.treeAt.value ?? ''
+  const changes = st.changes.value?.root === root ? st.changes.value.files : {}
   const list = useRef<HTMLDivElement>(null)
   const text = search.value.root === root ? search.value.text : '', searching = !!text.trim()
   const found = useMemo(() => (searching ? findModels(paths, text.trim()) : paths), [paths, text])
@@ -72,7 +75,7 @@ export function TreePanel() {
         </li>
       ))}
       {f.models.map((p) => (
-        <li key={p}><button class={`leaf ${p === marked ? 'marked' : ''}`} style={{ '--depth': depth }} aria-current={p === at ? 'true' : undefined} title={p} onClick={() => open(p)}><i /><Box size={15} /><span>{nameOf(p)}</span></button></li>
+        <li key={p}><button class={`leaf ${p === marked ? 'marked' : ''}`} style={{ '--depth': depth }} aria-current={p === at ? 'true' : undefined} title={changes[p] ? `${p}\n${CHANGE[changes[p]]}` : p} onClick={() => open(p)}><i /><Box size={15} /><span class={changes[p]}>{nameOf(p)}</span></button></li>
       ))}
     </ul>
   )

@@ -23,6 +23,7 @@ import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.treewalk.EmptyTreeIterator
 import org.eclipse.jgit.treewalk.FileTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
+import org.eclipse.jgit.treewalk.WorkingTreeIterator.MetadataDiff
 import org.eclipse.jgit.treewalk.filter.AndTreeFilter
 import org.eclipse.jgit.treewalk.filter.PathFilter
 import org.eclipse.jgit.treewalk.filter.TreeFilter
@@ -40,6 +41,12 @@ data class History(val repo: RepoInfo, val revisions: List<Revision>, val dirty:
 /** The models of a repository, as paths from [root]. */
 data class RepoModels(val root: String, val paths: Set<String>)
 
+/** How a model differs from the last commit. The ids are those the page expects (RepoChanges in src/host.ts). */
+enum class Change(val id: String) { NEW("new"), CHANGED("changed") }
+
+/** The models that differ from the last commit, by their path from [root]. */
+data class RepoChanges(val root: String, val files: Map<String, Change>)
+
 /** Bytes to send to the page, read only when it asks for them. */
 class Content(val size: Long, val open: () -> InputStream)
 
@@ -49,6 +56,10 @@ class Content(val size: Long, val open: () -> InputStream)
  */
 class GitHistory(private val lfs: LfsStore) {
     private val open = ConcurrentHashMap<String, Repository>()
+
+    /** What a file was compared as, so that a big model is read again only after it changes. */
+    private data class Compared(val file: File, val modified: Long, val size: Long, val stored: ObjectId)
+    private val unchanged = ConcurrentHashMap<Compared, Boolean>()
 
     init {
         QuietSystemReader.install()
@@ -81,6 +92,32 @@ class GitHistory(private val lfs: LfsStore) {
             generateSequence { if (walk.next()) walk else null }.mapNotNull { modelAt(it) }.toSet()
         }
         return RepoModels(repo.workTree.path, paths + own)
+    }
+
+    /** The models in the repository around [file] that were never committed, or have changed since. */
+    fun changes(file: File): RepoChanges? {
+        val repo = find(file) ?: return null
+        val head = repo.resolve("${Constants.HEAD}^{tree}")
+        val files = TreeWalk(repo).use { walk ->
+            walk.addTree(DirCacheIterator(repo.readDirCache()))
+            walk.addTree(FileTreeIterator(repo))
+            if (head == null) walk.addTree(EmptyTreeIterator()) else walk.addTree(head)
+            walk.getTree(DISK, FileTreeIterator::class.java).setDirCacheIterator(walk, INDEX)
+            generateSequence { if (walk.next()) walk else null }
+                .mapNotNull { at -> modelAt(at)?.let { path -> changeAt(repo, at, path)?.let { path to it } } }.toMap()
+        }
+        return RepoChanges(repo.workTree.path, files)
+    }
+
+    private fun changeAt(repo: Repository, walk: TreeWalk, path: String): Change? {
+        val entry = walk.getTree(INDEX, DirCacheIterator::class.java)?.dirCacheEntry ?: return Change.NEW
+        if (walk.getFileMode(HEAD).objectType != Constants.OBJ_BLOB) return Change.NEW
+        if (entry.stage != 0 || entry.objectId != walk.getObjectId(HEAD)) return Change.CHANGED
+        // The size and time in the index tell for most files, without reading them.
+        if (walk.getTree(DISK, FileTreeIterator::class.java).compareMetadata(entry) == MetadataDiff.EQUAL) return null
+        val file = File(repo.workTree, path)
+        val same = unchanged.getOrPut(Compared(file, file.lastModified(), file.length(), entry.objectId)) { isUnchanged(repo, file, entry.objectId) }
+        return if (same) null else Change.CHANGED
     }
 
     /** The model that [walk] is at, if it is one. Steps into a folder unless git ignores it. */
@@ -278,9 +315,10 @@ class GitHistory(private val lfs: LfsStore) {
     }
 
     companion object {
-        /** The trees that [models] walks side by side. */
+        /** The trees that [models] and [changes] walk side by side. */
         private const val INDEX = 0
         private const val DISK = 1
+        private const val HEAD = 2
         private const val HISTORY_LIMIT = 300
         private const val LOOSEST_RENAME = 30
         private const val MOSTLY_THE_SAME = 60

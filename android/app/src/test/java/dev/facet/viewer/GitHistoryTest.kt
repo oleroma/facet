@@ -117,6 +117,28 @@ class GitHistoryTest {
     }
 
     @Test
+    fun `tells which models are new and which have changed`() {
+        val changes = { git.changes(File(dir, "same.stl"))!!.files }
+        put("same.stl", "a")
+        assertEquals(mapOf("same.stl" to Change.NEW), changes())
+        put("é b/edited.STL", "one"); put("staged.obj", "one"); put("old.stl", "moved"); put("gone.stl", ""); put("notes.txt", "one"); put(".gitignore", "/out/\n")
+        commit("models")
+        assertEquals(emptyMap<String, Change>(), changes())
+        // Written again with the same content.
+        put("same.stl", "a"); File(dir, "same.stl").setLastModified(1_000_000_000_000)
+        put("é b/edited.STL", "two"); put("staged.obj", "two!"); put("notes.txt", "two"); run("add", "staged.obj")
+        put("deep/er/fresh.stl", ""); put("added.stl", ""); run("add", "added.stl"); put("out/built.stl", "")
+        run("mv", "old.stl", "moved.stl"); File(dir, "gone.stl").delete()
+        assertEquals(
+            mapOf(
+                "é b/edited.STL" to Change.CHANGED, "staged.obj" to Change.CHANGED,
+                "deep/er/fresh.stl" to Change.NEW, "added.stl" to Change.NEW, "moved.stl" to Change.NEW,
+            ),
+            changes(),
+        )
+    }
+
+    @Test
     fun `never mixes in the history of a similar model`() {
         val body = { n: Int, own: Int -> (0 until 200).joinToString("") { "v $it ${if (it < own) n else 0} 0\n" } }
         put("cup.obj", body(1, 0)); commit("cup")
