@@ -12,7 +12,9 @@ import { HOME, Viewer, type Mode, type Shade } from '../view/viewer'
 import { Overlay, kindName, points } from './overlay'
 import { ago, bytes, Checks, int, num, Seg, Slider, Tip, Toggle } from './bits'
 import { GitHubWindow, back as githubBack, openGitHub, pages as githubPages } from './github'
-import { TreePanel } from './tree'
+import { finding, TreePanel } from './tree'
+import { Grip, panelWidths } from './grip'
+import type { Panel } from './place'
 import { onGitHub, placeOf } from '../github'
 import { thumbs } from '../thumbs'
 import type { Facts } from '../workers/thumbs'
@@ -93,8 +95,9 @@ export function App() {
   useEffect(() => { document.documentElement.dataset.theme = s.dark ? 'dark' : 'light'; host.titleBar(s.dark) }, [s.dark])
   const has = !!st.model.value
   const p = shown.value
+  const open = (['tree', 'view', 'history'] as Panel[]).filter((k) => p[k])
   return (
-    <div class={`app ${has && st.comparing.value ? 'comparing' : ''} ${p.tree || p.history || p.view ? 'with-panel' : ''}`}>
+    <div style={panelWidths(open)} class={`app ${has && st.comparing.value ? 'comparing' : ''} ${p.tree || p.history || p.view ? 'with-panel' : ''}`}>
       <Title />
       {p.tree && <TreePanel />}
       <main>
@@ -113,6 +116,7 @@ export function App() {
       </main>
       {p.view && <ViewPanel />}
       {p.history && <HistoryPanel />}
+      {!small.value && open.map((k) => <Grip key={k} panel={k} open={open} />)}
       <GitHubWindow />
     </div>
   )
@@ -131,8 +135,12 @@ function keys(e: KeyboardEvent) {
   if (e.ctrlKey && e.shiftKey && letter(e) === 'c') { e.preventDefault(); st.snapshot(true, 1); return }
   if (e.key === 'F11') { host.fullscreen(); return }
   if (githubPages.value) { if (e.key === 'Escape') githubBack(); return }
+  if (e.ctrlKey && letter(e) === 'f') { e.preventDefault(); if (st.model.value && st.tree.value) { if (!shown.value.tree) toggle('tree'); finding.value = true } return }
   if (e.ctrlKey || e.metaKey || e.altKey || !st.model.value) return
-  const range = t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'range'
+  const kind = t.tagName === 'INPUT' ? (t as HTMLInputElement).type : ''
+  // What is typed into the search is not a shortcut.
+  if (kind === 'search') return
+  const range = kind === 'range'
   if (range && e.key.startsWith('Arrow')) return
   const s = settings.value, k = letter(e)
   const cmp = st.comparing.value

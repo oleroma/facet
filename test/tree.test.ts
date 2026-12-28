@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 
 vi.mock('../src/host', () => ({ host: {} }))
-import { addressIn, folderTree, holdsPath, repoName } from '../src/tree'
+import { addressIn, findModels, folderTree, holdsPath, modelsIn, repoName } from '../src/tree'
 
 it('sorts folders and models by name, numbers in counting order', () => {
   const t = folderTree(['b/part10.stl', 'b/part2.stl', 'a/x.obj', 'top.glb', 'Base.stl'])
@@ -26,4 +26,15 @@ it('addresses models on Windows, on Android and on GitHub', () => {
   expect(addressIn('/storage/emulated/0/grip', 'hw/a.stl')).toBe('/storage/emulated/0/grip/hw/a.stl')
   expect(addressIn('github://olex/grip/feature%2Fx', 'hw/a.stl')).toBe('github://olex/grip/feature%2Fx/hw/a.stl')
   expect([repoName('D:\\dev\\grip'), repoName('/storage/grip'), repoName('github://olex/grip/main')]).toEqual(['grip', 'grip', 'grip'])
+})
+it('finds models by words of their file and folder names', () => {
+  const paths = ['hw/Case/left.stl', 'hw/case/right.stl', 'hw/lid.obj']
+  expect(findModels(paths, 'case')).toEqual(paths.slice(0, 2))
+  expect(findModels(paths, 'RIGHT hw')).toEqual(['hw/case/right.stl'])
+  expect(findModels(paths, 'case\\ri')).toEqual(['hw/case/right.stl'])
+  expect(findModels(paths, '.obj')).toEqual(['hw/lid.obj'])
+  expect(findModels(paths, 'case lid')).toEqual([])
+})
+it('lists models in the order they are shown, folders first', () => {
+  expect(modelsIn(folderTree(['top.stl', 'b/2.stl', 'a/c/1.stl', 'a/z.stl']))).toEqual(['a/c/1.stl', 'a/z.stl', 'b/2.stl', 'top.stl'])
 })

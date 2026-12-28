@@ -1,5 +1,6 @@
-import type { ComponentChildren } from 'preact'
+import type { ComponentChildren, RefObject } from 'preact'
 import { useRef } from 'preact/hooks'
+import { Search } from 'lucide-preact'
 
 /** Lengths come from the file, which has no unit, so none is shown. */
 export function num(v: number, ref = Math.abs(v)): string {
@@ -47,6 +48,9 @@ export function Checks<T extends string>(p: { label: string; value: T[]; items: 
     </div>
   )
 }
+export const Find = (p: { value: string; on: (v: string) => void; hint: string; title?: string; go?: () => void; onKeyDown?: (e: KeyboardEvent) => void; field?: RefObject<HTMLInputElement | null> }) => (
+  <form class="find" title={p.title} onSubmit={(e) => { e.preventDefault(); p.go?.() }}><Search size={15} /><input ref={p.field} type="search" aria-label={p.hint} placeholder={p.hint} spellcheck={false} value={p.value} onInput={(e) => p.on(e.currentTarget.value)} onKeyDown={p.onKeyDown} /></form>
+)
 export function Tip(p: { t: string; k?: string; on?: boolean; click: () => void; children: ComponentChildren; off?: boolean; side?: string }) {
   return <button class={`tool ${p.on ? 'on' : ''}`} aria-label={p.t} aria-pressed={p.on} disabled={p.off} onClick={p.click}>{p.children}<span class={`tip ${p.side ?? 'right'}`}>{p.t}{p.k && <kbd>{p.k}</kbd>}</span></button>
 }
