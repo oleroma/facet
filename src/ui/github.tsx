@@ -2,11 +2,12 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import type { ComponentChildren } from 'preact'
 import { signal } from '@preact/signals'
-import { ArrowLeft, Box, CircleAlert, FolderGit2, GitBranch, GitPullRequest, Lock, Search, X } from 'lucide-preact'
+import { ArrowLeft, Box, CircleAlert, FolderGit2, GitBranch, GitPullRequest, Lock, X } from 'lucide-preact'
 import { host } from '../host'
 import * as gh from '../github'
 import * as st from '../store'
-import { ago, bytes } from './bits'
+import { holds } from '../tree'
+import { ago, bytes, Find } from './bits'
 
 type Page = { at: 'repos' } | { at: 'repo'; repo: gh.RepoItem; tab: 'models' | 'pulls'; ref: string } | { at: 'pull'; repo: gh.RepoItem; pull: gh.PullItem }
 
@@ -93,11 +94,6 @@ function Results<T>({ r, none, children }: { r: { data?: T[]; error?: string }; 
   if (!r.data) return <div class="loading" role="status" aria-label="Loading"><i /><i /><i /><i /></div>
   return r.data.length ? <>{r.data.map(children)}</> : <p class="note">{none}</p>
 }
-
-const Find = ({ value, on, hint, go }: { value: string; on: (v: string) => void; hint: string; go?: () => void }) => (
-  <form class="find" onSubmit={(e) => { e.preventDefault(); go?.() }}><Search size={15} /><input type="search" aria-label={hint} placeholder={hint} value={value} onInput={(e) => on(e.currentTarget.value)} /></form>
-)
-const holds = (text: string, find: string) => find.toLowerCase().split(/\s+/).every((w) => text.toLowerCase().includes(w))
 
 const enterRepo = (r: gh.RepoItem) => go({ at: 'repo', repo: r, tab: 'models', ref: r.branch })
 

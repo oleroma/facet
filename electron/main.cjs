@@ -179,6 +179,7 @@ function start() {
     },
     async history(_e, file) { const h = await git.history(file); if (h.repo.ok) roots.add(h.repo.root); return h },
     models: (_e, file) => { if (!isModel(file)) throw new Error('Not a model file'); return git.models(file, EXT) },
+    changes: (_e, file) => { if (!isModel(file)) throw new Error('Not a model file'); return git.changes(file, EXT) },
     blob: (_e, r, sha, local) => git.blob(root(r), sha, !!local),
     blobSibling: (_e, r, rev, p, rel) => git.sibling(root(r), rev, p, rel),
     async folder(_e, file) {

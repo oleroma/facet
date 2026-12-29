@@ -142,13 +142,19 @@ async function isPointer(cwd, sha) {
   return (await git(cwd, ['cat-file', 'blob', sha])).subarray(0, LFS.length).equals(LFS)
 }
 
-/** What git says of one file, without running the filter program that the repository may name for it. */
+/** Options that keep git from running the filter programs that the repository may name for these files, or null when that is not possible. */
+async function noFilters(cwd, rels) {
+  // NUL separated: path, "filter", name
+  const names = new Set((await text(cwd, ['check-attr', '-z', '--stdin', 'filter'], { input: rels.join('\0') + '\0' })).split('\0').filter((_, i) => i % 3 === 2))
+  if ([...names].some((n) => !/^[\w.-]*$/.test(n))) return null
+  const own = (name, clean, run) => ['-c', `filter.${name}.clean=${clean}`, '-c', `filter.${name}.process=${run}`, '-c', `filter.${name}.required=false`]
+  return [...names].filter((n) => !['unspecified', 'set', 'unset'].includes(n)).flatMap((n) => (n === 'lfs' ? own(n, 'git-lfs clean -- %f', 'git-lfs filter-process') : own(n, '', '')))
+}
+
+/** What git says of one file. */
 async function status(cwd, rel) {
-  const name = (await text(cwd, ['--literal-pathspecs', 'check-attr', '-z', 'filter', '--', rel])).split('\0')[2]
-  if (!/^[\w.-]*$/.test(name)) return ''
-  const own = (clean, run) => ['-c', `filter.${name}.clean=${clean}`, '-c', `filter.${name}.process=${run}`, '-c', `filter.${name}.required=false`]
-  const filter = name === 'lfs' ? own('git-lfs clean -- %f', 'git-lfs filter-process') : ['unspecified', 'set', 'unset'].includes(name) ? [] : own('', '')
-  return text(cwd, [...filter, '--literal-pathspecs', 'status', '--porcelain', '-z', '--ignored', '--', rel])
+  const safe = await noFilters(cwd, [rel])
+  return safe ? text(cwd, [...safe, '--literal-pathspecs', 'status', '--porcelain', '-z', '--ignored', '--', rel]) : ''
 }
 
 /** Every commit that changed the file, newest first, following renames. */
@@ -206,6 +212,22 @@ async function models(file, endings) {
   const missing = new Set(entries.filter((e) => e.tag === 'R' || e.tag === 'S').map((e) => e.path))
   const paths = new Set(entries.map((e) => e.path).filter((p) => !missing.has(p)))
   return { root: repo.root, paths: [...paths.add(repo.rel)] }
+}
+
+/**
+ * The models that differ from the last commit, by their path from the root of the repository around
+ * `file`: 'new' for those that were never committed, 'changed' for the rest. Null without a repository.
+ */
+async function changes(file, endings) {
+  const repo = await info(file)
+  if (!repo.ok) return null
+  const cwd = repo.root, only = ['--', ...endings.map((e) => `:(icase)*.${e}`)]
+  const tracked = (await text(cwd, ['ls-files', '-z', ...only])).split('\0').filter(Boolean)
+  const safe = tracked.length ? await noFilters(cwd, tracked) : []
+  if (!safe) return { root: cwd, files: {} }
+  const out = await text(cwd, [...safe, 'status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all', ...only])
+  // NUL separated: two letters for the index and the disk, a space, path
+  return { root: cwd, files: Object.fromEntries(out.split('\0').filter(Boolean).map((s) => [s.slice(3), /^(\?\?|A.|.A)$/.test(s.slice(0, 2)) ? 'new' : 'changed'])) }
 }
 
 const LFS = Buffer.from('version https://git-lfs.github.com/spec/')
@@ -348,4 +370,4 @@ function watch(file, cb) {
   return () => { clearTimeout(timer); w?.close() }
 }
 
-module.exports = { smudge, info, history, models, blob, sibling, watch, githubToken }
+module.exports = { smudge, info, history, models, changes, blob, sibling, watch, githubToken }

@@ -39,6 +39,15 @@ function shorten(f: Folder): Folder {
   return { name, path: end.path, folders: tidy(end.folders), models: end.models.sort(byPath) }
 }
 
+/** Every model inside a folder, in the order the panel shows them. */
+export const modelsIn = (f: Folder): string[] => [...f.folders.flatMap(modelsIn), ...f.models]
+
+/** Does the text have every word of the search somewhere, in any order? */
+export const holds = (text: string, find: string) => find.toLowerCase().split(/\s+/).every((w) => text.toLowerCase().includes(w))
+
+/** The paths that a search finds, by the names of files and folders. A path may be typed the Windows way. */
+export const findModels = (paths: string[], find: string) => paths.filter((p) => holds(p, find.replaceAll('\\', '/')))
+
 /** Is `path` somewhere inside `folder`? */
 export const holdsPath = (folder: string, path: string) => path.startsWith(`${folder}/`)
 

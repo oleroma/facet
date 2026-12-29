@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('facet', {
   readSibling: call('readSibling'),
   history: call('history'),
   models: call('models'),
+  changes: call('changes'),
   blob: call('blob'),
   blobSibling: call('blobSibling'),
   folder: call('folder'),

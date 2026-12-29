@@ -7,7 +7,8 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 ## Using it
 
 - Open a file with the Open button, by dropping it on the window, or by making Facet the default viewer (View settings, App).
-- The panel on the left shows the repository as a tree of the folders that hold models. Click a model to open it. Models that git ignores are left out.
+- The panel on the left shows the repository as a tree of the folders that hold models. Click a model to open it. Models that git ignores are left out. Names in green are not committed yet, names in yellow have changed since the last commit. Type in "Find a model" to search them by file or folder name; Up, Down and Enter open one.
+- Drag the edge of a side panel to resize it, or double-click the edge to reset it.
 - Pick a version in the history to compare it with the current file, "What this commit changed" to see one commit, or "Compare with" for any other file. Dropping a file with Ctrl held compares it too.
 - Seven ways to compare: Changes, Heatmap, Overlay, Swipe, Side by side, Morph and Blink.
 - On Android, also open or share a model to Facet from another app. A copy handed over by another app has no history; opening the file with Facet's own Open button has.
@@ -28,8 +29,8 @@ Sign in with a [token](https://github.com/settings/personal-access-tokens), or o
 | X / M | Cut open / measure | Up / Down | Newer / older version |
 | S / Shift+S | Next / previous shading | Left / Right | Previous / next model in the folder |
 | T / H / V | Repository / history / view settings | Esc | Stop measuring or comparing |
-| Ctrl+O | Open | Ctrl+Shift+C | Copy picture |
-| F11 | Full screen | | |
+| Ctrl+O | Open | Ctrl+F | Find a model in the repository |
+| F11 | Full screen | Ctrl+Shift+C | Copy picture |
 
 ### Previews
 
@@ -76,13 +77,13 @@ Everything built goes in `build/`, which git ignores. The shared pipeline builds
 | `src/host-android.ts` | The same bridge on Android |
 | `android/app/src/main/java/dev/facet/viewer/` | The Android app around the page: `MainActivity.kt` (the web view, opening and sharing), `Bridge.kt` (what the page may call), `Storage.kt` (files), `GitHistory.kt` and `Lfs.kt` (history), `GitHub.kt` (the token and requests) |
 | `src/github.ts` | GitHub addresses, repositories, history, versions and pull requests; the list of file formats |
-| `src/tree.ts` | Turns the list of a repository's models into folders |
+| `src/tree.ts` | Turns the list of a repository's models into folders, and searches it |
 | `src/store.ts` | App state and actions: opening, comparing, saved settings |
 | `src/thumbs.ts` | The previews of versions: the cache, the queue, and a whole repository in advance |
 | `src/engine/` | `parse.ts` (STL, OBJ) and `load.ts` (every format), `prepare.ts` (the first steps with any model), `mesh.ts` (topology, normals, outline edges), `diff.ts` (the diff itself), `pool.ts` (calls to the worker), `shapes.ts` (shapes for the tests) |
 | `src/workers/` | Off the main thread: `worker.ts` (loading and diffing), `thumbs.ts` (several of these compare versions for the previews), `painter.ts` (draws the previews) |
 | `src/view/` | `viewer.ts` (the main picture), `painter.ts` (the previews), `parts.ts` (the materials, surfaces and lines of both), `shaders.ts`, `controls.ts` (camera), `pad.ts` (touchpad gestures) |
-| `src/ui/` | Interface: `app.tsx` (panels and keys), `tree.tsx` (the repository on the left), `github.tsx` (the GitHub window), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
+| `src/ui/` | Interface: `app.tsx` (panels and keys), `tree.tsx` (the repository on the left), `grip.tsx` (dragging the edges of the panels), `github.tsx` (the GitHub window), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
 | `packaging/` | Icons and the installer script, used by `electron-builder.yml` |
 | `scripts/` | The sample repository, and package installation for the hooks |
 | `test/` | Tests of the page and the Windows app; the Android app's are in `android/app/src/test/` |

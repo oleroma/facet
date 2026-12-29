@@ -153,3 +153,29 @@ it('runs no program that the settings of a repository name', async () => {
     expect(existsSync(mark)).toBe(false)
   }
 })
+
+it('tells which models are new and which have changed, without running the filters of the repository', async () => {
+  const top = mkdtempSync(join(tmpdir(), 'changes-')), at = (p: string) => join(top, p)
+  const git1 = (...a: string[]) => execFileSync('git', ['-c', 'user.name=Ann', '-c', 'user.email=a@example.com', ...a], { cwd: top })
+  const put = (p: string, s: string) => { mkdirSync(dirname(at(p)), { recursive: true }); writeFileSync(at(p), s) }
+  const changes = async () => (await git.changes(at('same.stl'), ['stl', 'obj'])).files
+  git1('init', '-q')
+  put('same.stl', 'a')
+  expect(await changes()).toEqual({ 'same.stl': 'new' })
+  for (const p of ['é b/edited.STL', 'staged.obj', 'gone.stl', 'old.stl', 'notes.txt']) put(p, `one ${p}`)
+  put('.gitignore', '/out/\n')
+  git1('add', '-A'); git1('commit', '-qm', 'models')
+  expect(await changes()).toEqual({})
+  put('é b/edited.STL', 'two'); put('staged.obj', 'two'); put('notes.txt', 'two'); git1('add', 'staged.obj')
+  put('deep/er/fresh.stl', ''); put('added.stl', ''); git1('add', 'added.stl'); put('out/built.stl', '')
+  git1('mv', 'old.stl', 'moved.stl')
+  expect(await changes()).toMatchObject({ 'é b/edited.STL': 'changed', 'staged.obj': 'changed', 'deep/er/fresh.stl': 'new', 'added.stl': 'new', 'moved.stl': 'new' })
+  expect(Object.keys(await changes())).not.toEqual(expect.arrayContaining(['same.stl']))
+  expect(Object.keys(await changes())).not.toEqual(expect.arrayContaining(['out/built.stl']))
+  writeFileSync(at('.gitattributes'), '*.STL filter=evil\n')
+  git1('config', 'filter.evil.clean', 'touch ran; cat')
+  put('é b/edited.STL', 'one é b/edited.STX')
+  expect(await changes()).toMatchObject({ 'é b/edited.STL': 'changed' })
+  expect(existsSync(at('ran'))).toBe(false)
+  await remove(top)
+})
