@@ -39,14 +39,14 @@ function repository(paths: Record<string, { oid: string; blob?: string; merge?: 
     return enc({ data: { repository: { object: { history: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } } })
   })
 }
-const subjects = async (path: string) => (await gh.files.history(`github://ann/cups/main/${path}`)).revisions.map((r) => r.subject)
+const subjects = async (path: string) => (await gh.remote.history(`github://ann/cups/main/${path}`)).revisions.map((r) => r.subject)
 
 it('follows a model through a rename, but not into another model', async () => {
   repository({
     'cup-v2.stl': [{ oid: 'c4', blob: 'b4' }, { oid: 'm', blob: 'b4', merge: true }, { oid: 'c3', blob: 'b3' }], 'cup.stl': [{ oid: 'c2', blob: 'b2' }, { oid: 'c1', blob: 'b1' }],
     'jug.stl': [{ oid: 'c5', blob: 'b5' }], 'same.stl': [{ oid: 'c6', blob: 'b1' }],
   }, { c3: { from: 'cup.stl', to: 'cup-v2.stl', blob: 'b2' }, c5: { from: 'cup.stl', to: 'jug.stl', blob: 'b2' } })
-  const h = await gh.files.history('github://ann/cups/main/cup-v2.stl')
+  const h = await gh.remote.history('github://ann/cups/main/cup-v2.stl')
   expect(h.revisions.map((r) => r.subject)).toEqual(['c4', 'c3', 'c2', 'c1'])
   expect(h.revisions[1]).toMatchObject({ status: 'R', from: 'cup.stl', path: 'cup-v2.stl' })
   expect(h.revisions[2]).toMatchObject({ path: 'cup.stl', refs: ['v1'] })
@@ -57,14 +57,14 @@ it('follows a model through a rename, but not into another model', async () => {
 })
 it('downloads a version once and hands out its own copy each time', async () => {
   ask.github.mockResolvedValue(enc('solid'))
-  const a = await gh.files.blob('github://ann/cups', 'f'.repeat(40)), b = await gh.files.blob('github://ann/cups', 'f'.repeat(40))
+  const a = await gh.remote.blob('github://ann/cups', 'f'.repeat(40)), b = await gh.remote.blob('github://ann/cups', 'f'.repeat(40))
   expect(ask.github).toHaveBeenCalledTimes(1)
   expect(a).toEqual(b); expect(a.buffer).not.toBe(b.buffer)
 })
 it('fetches models kept in Git LFS', async () => {
   const oid = 'a'.repeat(64)
   ask.github.mockResolvedValue(enc(`version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize 12\n`)); ask.githubLfs.mockResolvedValue(enc('real content'))
-  expect(new TextDecoder().decode(await gh.files.blob('github://ann/cups', 'e'.repeat(40)))).toBe('real content')
+  expect(new TextDecoder().decode(await gh.remote.blob('github://ann/cups', 'e'.repeat(40)))).toBe('real content')
   expect(ask.githubLfs).toHaveBeenCalledWith('ann/cups', oid, 12)
 })
 it('explains what went wrong', () => {
@@ -99,14 +99,24 @@ it('sends the token to GitHub but not to the server that holds an LFS file', asy
   expect(calls[1]).toEqual(['https://cdn.example.com/x', { headers: { 'X-Key': '1' } }])
   await expect(g.lfs('ann/cups', 'b'.repeat(64), 12)).rejects.toThrow('damaged')
 })
+it('sends the token to GitHub but not to the server that holds a release file or a build', async () => {
+  const fetch = vi.fn(async () => answer(200, 'zip'))
+  const fetchOnce = vi.fn(async (_url: string, _o: any) => new Response(null, { status: 302, headers: { location: 'https://cdn.example.com/x' } }))
+  const g = connect({ fetch, fetchOnce, store: memory('secret') }), { signal } = new AbortController()
+  expect(await (await g.file('/repos/ann/cups/releases/assets/5', signal)).text()).toBe('zip')
+  expect(fetchOnce.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer secret', Accept: 'application/octet-stream' })
+  expect(fetch.mock.calls).toEqual([['https://cdn.example.com/x', { signal }]])
+  fetchOnce.mockResolvedValue(new Response('{"message":"Artifact has expired"}', { status: 410 }))
+  await expect(g.file('/repos/ann/cups/actions/artifacts/8/zip', signal)).rejects.toThrow('410')
+})
 it('lists the models of a repository once for all its models', async () => {
   const at = (path: string) => gh.addressOf({ repo: 'ann/trees', ref: 'feature/x', path })
   ask.github.mockRejectedValueOnce(new Error('500 {}'))
-  await expect(gh.files.models(at('a.stl'))).rejects.toThrow()
+  await expect(gh.remote.models(at('a.stl'))).rejects.toThrow()
   ask.github.mockResolvedValue(enc({ truncated: false, tree: [{ type: 'blob', path: 'hw/b.stl' }, { type: 'tree', path: 'hw' }, { type: 'blob', path: 'readme.md' }, { type: 'blob', path: 'a.stl' }] }))
-  const list = await gh.files.models(at('a.stl'))
+  const list = await gh.remote.models(at('a.stl'))
   expect(list).toEqual({ root: 'github://ann/trees/feature%2Fx', paths: ['a.stl', 'hw/b.stl'], cut: false })
-  expect(await gh.files.models(at('hw/b.stl'))).toBe(list)
+  expect(await gh.remote.models(at('hw/b.stl'))).toBe(list)
   expect(ask.github).toHaveBeenCalledTimes(2)
 })
 it('tells a branch with a slash from the folders after it', async () => {
@@ -115,4 +125,28 @@ it('tells a branch with a slash from the folders after it', async () => {
   expect(await at('https://github.com/ann/cups/blob/feature/lid/parts/a.stl')).toEqual(['feature/lid', 'parts/a.stl'])
   expect(await at('https://github.com/ann/cups/tree/feature/lid')).toEqual(['feature/lid', undefined])
   expect(await at('https://github.com/ann/cups/blob/v1.2/a.stl')).toEqual(['v1.2', 'a.stl'])
+})
+it('lists releases with zips or models, and builds with the run they came from', async () => {
+  ask.github.mockImplementation(async (p: string) => enc(
+    p.includes('/releases') ? [{ id: 1, tag_name: 'v2', name: 'Second', published_at: '2026-02-01T00:00:00Z', assets: [{ id: 5, name: 'parts.zip', size: 9 }, { id: 6, name: 'notes.pdf', size: 1 }] }, { id: 2, tag_name: 'v1', name: 'v1', assets: [] }]
+    : p.includes('/artifacts') ? { artifacts: [{ id: 7, name: 'models', size_in_bytes: 3, expired: true, created_at: '2026-01-01T00:00:00Z', workflow_run: { id: 70, head_branch: 'main', head_sha: 'a'.repeat(40) } }, { id: 8, name: 'models', size_in_bytes: 3, expired: false, created_at: '2026-03-01T00:00:00Z', workflow_run: { id: 80, head_branch: 'dev', head_sha: 'b'.repeat(40) } }] }
+    : { workflow_runs: [{ id: 80, name: 'Export', run_number: 12, conclusion: 'failure', run_started_at: '2026-03-01T00:00:00Z' }] }))
+  expect(await gh.releases('ann/cups')).toEqual([expect.objectContaining({ title: 'v2', about: 'Second', files: [{ source: 'github:/repos/ann/cups/releases/assets/5', name: 'parts.zip', size: 9 }] })])
+  expect(await gh.builds('ann/cups')).toEqual([
+    expect.objectContaining({ title: 'Export #12', label: '#12', about: 'dev, bbbbbbb', state: 'failed', files: [{ source: 'github:/repos/ann/cups/actions/artifacts/8/zip', name: 'models.zip', size: 3, gone: false }] }),
+    expect.objectContaining({ title: 'Build of aaaaaaa', files: [expect.objectContaining({ gone: true })] }),
+  ])
+})
+it('shows a public model without a sign-in, but no history', async () => {
+  ask.github.mockImplementation(async (p: string, _a: unknown, query?: string) => {
+    if (query) throw new Error('401 Sign in to GitHub first')
+    return enc(p.includes('/contents/') ? { sha: '7'.repeat(40), size: 5 } : 'solid')
+  })
+  expect(await gh.remote.read('github://ann/cups/main/a.stl')).toMatchObject({ size: 5, id: '7'.repeat(40) })
+  expect((await gh.remote.history('github://ann/cups/main/a.stl')).repo).toMatchObject({ ok: false, reason: 'signed-out' })
+})
+it('keeps what an error was when it is explained again', async () => {
+  ask.github.mockRejectedValue(new Error('404 {"message":"Not Found"}'))
+  const e = await gh.repository('ann/cups').catch((x) => x)
+  expect(gh.explain(e)).toMatchObject({ status: 404, message: e.message })
 })

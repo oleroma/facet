@@ -12,6 +12,7 @@ class ModelsTest {
         assertEquals("cup.STL", modelName("cup.STL", "application/octet-stream"))
         assertEquals("cup.glb", modelName("cup", "model/gltf-binary"))
         assertEquals("a_b.stl", modelName("a/b.stl", null))
+        assertEquals("parts.zip", modelName("parts", "application/zip"))
         assertEquals("notes.txt", modelName("notes.txt", "text/plain"))
     }
 

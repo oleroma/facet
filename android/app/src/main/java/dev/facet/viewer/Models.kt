@@ -7,6 +7,8 @@ val EXTENSIONS = setOf("stl", "obj", "glb", "gltf", "ply", "3mf", "fbx", "dae", 
 
 fun isModel(name: String) = name.substringAfterLast('.', "").lowercase() in EXTENSIONS
 
+fun isZip(name: String) = name.endsWith(".zip", ignoreCase = true)
+
 /** Types that say which model format it is when a file comes without a name. */
 private val TYPE_EXTENSIONS = mapOf(
     "model/stl" to "stl", "application/sla" to "stl", "application/vnd.ms-pki.stl" to "stl",
@@ -14,6 +16,7 @@ private val TYPE_EXTENSIONS = mapOf(
     "model/gltf-binary" to "glb", "model/gltf+json" to "gltf",
     "model/3mf" to "3mf", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" to "3mf",
     "model/vnd.collada+xml" to "dae", "model/vrml" to "wrl",
+    "application/zip" to "zip", "application/x-zip-compressed" to "zip",
     "application/x-3ds" to "3ds", "image/x-3ds" to "3ds",
 )
 
@@ -21,7 +24,7 @@ private val TYPE_EXTENSIONS = mapOf(
 fun modelName(name: String?, type: String?): String {
     val plain = (name ?: "model").replace(Regex("""[/\\\u0000]"""), "_")
     val ending = TYPE_EXTENSIONS[type]
-    return if (isModel(plain) || ending == null) plain else "$plain.$ending"
+    return if (isModel(plain) || isZip(plain) || ending == null) plain else "$plain.$ending"
 }
 
 /** The type to announce a model with, so that Android offers the apps that open it. */

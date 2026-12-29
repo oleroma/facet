@@ -4,6 +4,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.GeneralSecurityException
@@ -68,28 +69,60 @@ class GitHub(private val tokens: TokenStore) {
     fun request(path: String, accept: String?, query: String?, token: String? = tokens.get()): Content {
         if (!path.startsWith("/")) throw IOException("Bad address")
         if (query != null && path != "/graphql") throw IOException("Not allowed")
-        if (token == null) throw IOException("401 Sign in to GitHub first")
-        val connection = URI("https://api.github.com$path").toURL().openConnection() as HttpURLConnection
-        connection.connectTimeout = TIMEOUT_MS
-        connection.readTimeout = TIMEOUT_MS
-        connection.setRequestProperty("Authorization", "Bearer $token")
-        connection.setRequestProperty("Accept", accept ?: "application/vnd.github+json")
-        connection.setRequestProperty("User-Agent", "Facet")
-        connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        // Public repositories can be read without a sign-in, but GraphQL can't.
+        if (query != null && token == null) throw IOException("401 Sign in to GitHub first")
+        val connection = connect(path, accept ?: JSON, token)
         if (query != null) {
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.outputStream.use { it.write(query.toByteArray()) }
         }
-        val code = connection.responseCode
-        if (code != HttpURLConnection.HTTP_OK) {
-            val answer = connection.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-            throw IOException("$code $answer")
-        }
+        checkAnswer(connection)
         return Content(connection.contentLengthLong) { connection.inputStream }
     }
 
+    /** A file of a release or a build. GitHub sends it from another server, which must not get the token. */
+    fun file(path: String): InputStream {
+        val connection = connect(path, if ("/releases/" in path) "application/octet-stream" else JSON, tokens.get())
+        connection.instanceFollowRedirects = false
+        val next = connection.getHeaderField("Location")
+        if (connection.responseCode !in REDIRECTS || next == null) {
+            checkAnswer(connection)
+            return connection.inputStream
+        }
+        connection.disconnect()
+        val address = URI(next)
+        if (address.scheme != "https") throw IOException("The download's address is not https")
+        val storage = open(address)
+        checkAnswer(storage)
+        return storage.inputStream
+    }
+
+    private fun connect(path: String, accept: String, token: String?): HttpURLConnection {
+        if (!path.startsWith("/")) throw IOException("Bad address")
+        return open(URI("https://api.github.com$path")).apply {
+            if (token != null) setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", accept)
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
+    }
+
+    private fun open(address: URI) = (address.toURL().openConnection() as HttpURLConnection).apply {
+        connectTimeout = TIMEOUT_MS
+        readTimeout = TIMEOUT_MS
+        setRequestProperty("User-Agent", "Facet")
+    }
+
+    private fun checkAnswer(connection: HttpURLConnection) {
+        val code = connection.responseCode
+        if (code == HttpURLConnection.HTTP_OK) return
+        val answer = connection.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+        throw IOException("$code $answer")
+    }
+
     private companion object {
+        const val JSON = "application/vnd.github+json"
+        val REDIRECTS = 301..308
         const val TIMEOUT_MS = 30_000
     }
 }

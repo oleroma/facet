@@ -11,11 +11,15 @@ import { noiseFloor } from '../engine/diff'
 import { HOME, Viewer, type Mode, type Shade } from '../view/viewer'
 import { Overlay, kindName, points } from './overlay'
 import { ago, bytes, Checks, int, num, Seg, Slider, Tip, Toggle } from './bits'
-import { GitHubWindow, back as githubBack, openGitHub, pages as githubPages } from './github'
-import { goFind, TreePanel } from './tree'
+import { addRepository, GitHubWindow, back as githubBack, openGitHub, pages as githubPages } from './github'
+import { choosing, goFind, TreePanel } from './tree'
+import { closeMatch, Match } from './match'
+import { isLocal } from '../files'
+import { reread } from '../shelf'
 import { Grip, panelWidths } from './grip'
 import type { Panel } from './place'
-import { onGitHub, placeOf } from '../github'
+import { onGitHub, placeOf, refName } from '../github'
+import { inZip, labelOf } from '../archive'
 import { thumbs } from '../thumbs'
 import type { Facts } from '../workers/thumbs'
 
@@ -38,19 +42,22 @@ const makeRoom = () => { if (NARROW.matches && st.panel.value.view && st.panel.v
 NARROW.addEventListener('change', makeRoom)
 makeRoom()
 
-/** The panels to show. A small screen has room for one, the last one asked for. */
+/** The panels to show. On a small screen the repository lies over the picture, and below it there is room for one, the last one asked for. */
 const shown = computed<st.Panels>(() => {
   const p = st.panel.value, has = !!st.model.value
-  const tree = has && p.tree && !!st.tree.value, view = has && p.view
-  return { tree, view, history: has && p.history && !(small.value && (view || tree)) }
+  const tree = p.tree && hasTree(), view = has && p.view
+  return { tree, view, history: has && p.history && !(small.value && view) }
 })
+/** On a small screen the panel is also the way to open something. */
+function hasTree() { return !!st.tree.value || !!st.opening.value || small.value }
 
 /** What the Back gesture and Esc close, from the front layer to the back. */
 function closeTop(): (() => void) | null {
   if (githubPages.value) return githubBack
+  if (st.choosing.value) return closeMatch
+  if (small.value && shown.value.tree) return choosing.value && st.tree.value ? () => { choosing.value = false } : () => toggle('tree')
   if (st.tool.value !== 'none') return measure
   if (small.value && shown.value.view) return () => toggle('view')
-  if (small.value && shown.value.tree) return () => toggle('tree')
   if (st.comparing.value) return st.stopCompare
   return null
 }
@@ -69,11 +76,11 @@ export function App() {
       setUp(true)
     } catch { setErr(host.phone ? 'This phone could not start WebGL 2, which Facet needs to draw. Updating Android System WebView may fix it.' : 'This computer could not start WebGL 2, which Facet needs to draw. Updating the graphics driver usually fixes it.'); host.shown(); return }
     host.onTouchpad?.((fingers, keys) => st.viewer.controls.touchpad(fingers, keys))
-    host.onFile((f) => st.openFile(f))
+    host.onFile((f) => { if (f) st.open(f); else st.goHome() })
     host.onChanged((f) => { if (f === st.file.value) st.openFile(f, true) })
     host.phone?.onBack(() => closeTop()?.())
     host.phone?.onError((t) => st.say(t, true))
-    host.ready().then((r) => { if (r.file) st.openFile(r.file) })
+    host.ready().then((r) => { if (r.file) st.open(r.file); else if (!r.waiting) st.goHome() })
     const over = (e: DragEvent) => { e.preventDefault(); setDrag(true) }
     const drop = (e: DragEvent) => {
       e.preventDefault(); setDrag(false)
@@ -81,13 +88,14 @@ export function App() {
       if (!f) return
       const p = host.pathOf(f)
       // Dropping with Ctrl held compares with the open model instead of replacing it.
-      if (e.ctrlKey && st.file.value) st.compare(p, st.WORK, { fresh: true }); else st.openFile(p)
+      if (e.ctrlKey && st.file.value) st.compareWith(p); else st.open(p)
     }
     const out = (e: DragEvent) => { if (!e.relatedTarget) setDrag(false) }
     addEventListener('dragover', over); addEventListener('drop', drop); addEventListener('dragleave', out)
     addEventListener('keydown', keys); addEventListener('keyup', keyUp)
     addEventListener('blur', () => hold(false))
     addEventListener('focus', st.refreshTree)
+    addEventListener('storage', reread)
   }, [])
   const closes = !!closeTop()
   useEffect(() => { host.phone?.handlesBack(closes) }, [closes])
@@ -97,9 +105,10 @@ export function App() {
   const p = shown.value
   const open = (['tree', 'view', 'history'] as Panel[]).filter((k) => p[k])
   return (
-    <div style={panelWidths(open)} class={`app ${has && st.comparing.value ? 'comparing' : ''} ${p.tree || p.history || p.view ? 'with-panel' : ''}`}>
+    <div style={panelWidths(open)} class={`app ${has && st.comparing.value ? 'comparing' : ''} ${p.history || p.view ? 'with-panel' : ''}`}>
       <Title />
-      {p.tree && <TreePanel />}
+      {p.tree && small.value && <div class="shade" onClick={() => toggle('tree')} />}
+      {p.tree && <TreePanel pick={pickFile} />}
       <main>
         <canvas ref={canvas} />
         <div class="stage" ref={stage} />
@@ -117,6 +126,7 @@ export function App() {
       {p.view && <ViewPanel />}
       {p.history && <HistoryPanel />}
       {!small.value && open.map((k) => <Grip key={k} panel={k} open={open} />)}
+      <Match />
       <GitHubWindow />
     </div>
   )
@@ -135,7 +145,8 @@ function keys(e: KeyboardEvent) {
   if (e.ctrlKey && e.shiftKey && letter(e) === 'c') { e.preventDefault(); st.snapshot(true, 1); return }
   if (e.key === 'F11') { host.fullscreen(); return }
   if (githubPages.value) { if (e.key === 'Escape') githubBack(); return }
-  if (e.ctrlKey && letter(e) === 'f') { e.preventDefault(); if (st.model.value && st.tree.value) { if (!shown.value.tree) toggle('tree'); goFind() } return }
+  if (st.choosing.value) { if (e.key === 'Escape') closeMatch(); return }
+  if (e.ctrlKey && letter(e) === 'f') { e.preventDefault(); if (st.tree.value) { if (!shown.value.tree) toggle('tree'); goFind() } return }
   if (e.ctrlKey || e.metaKey || e.altKey || !st.model.value) return
   const kind = t.tagName === 'INPUT' ? (t as HTMLInputElement).type : ''
   // What is typed into the search is not a shortcut.
@@ -156,10 +167,11 @@ function keys(e: KeyboardEvent) {
   }
   if (act[k]) { e.preventDefault(); act[k]() }
 }
-const pickFile = async () => { try { const f = await host.open(); if (f) st.openFile(f) } catch (e) { st.say((e as Error).message, true) } }
-const pickOther = async () => { const f = await host.open(); if (f) st.compare(f, st.WORK, { fresh: true }) }
+const pickFile = async () => { try { const f = await host.open(); if (f) await st.open(f) } catch (e) { st.say((e as Error).message, true) } }
+const pickOther = async () => { try { const f = await host.open(); if (f) await st.compareWith(f) } catch (e) { st.say((e as Error).message, true) } }
 function toggle(k: keyof st.Panels) {
-  if (k === 'tree' && !st.tree.value) return
+  if (k === 'tree' && !hasTree()) return
+  choosing.value = false
   const p = st.panel.value, on = !shown.value[k]
   if (small.value) st.panel.value = { history: k === 'history' ? on : p.history, view: k === 'view' && on, tree: k === 'tree' && on }
   else if (NARROW.matches && on && k !== 'history') st.panel.value = { ...p, view: k === 'view', tree: k === 'tree' }
@@ -190,13 +202,14 @@ function Title() {
   return (
     <header>
       <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2 21 7v10l-9 5-9-5V7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M12 12v10l9-5V7z" fill="var(--add)" /><path d="M12 12 3 7v10l9 5z" fill="var(--del)" /></svg></span>
-      {st.tree.value && <button class={`ico ${p.tree ? 'on' : ''}`} aria-pressed={p.tree} aria-label="Models in this repository" title="Models in this repository (T)" onClick={() => toggle('tree')}><PanelLeft size={16} /></button>}
-      <button class="ghosty" onClick={pickFile} title="Open a model (Ctrl+O)"><FolderOpen size={15} /><span>Open</span></button>
-      <button class="ghosty" onClick={openGitHub} title="Open a model from GitHub"><FolderGit2 size={15} /><span>GitHub</span></button>
+      {hasTree() && <button class={`ico ${p.tree ? 'on' : ''}`} aria-pressed={p.tree} aria-label="Models in this repository" title="Models in this repository (T)" onClick={() => toggle('tree')}><PanelLeft size={16} /></button>}
+      {!small.value && <><button class="ghosty" onClick={pickFile} title="Open a model (Ctrl+O)"><FolderOpen size={15} /><span>Open</span></button>
+      <button class="ghosty" onClick={openGitHub} title="Open a model from GitHub"><FolderGit2 size={15} /><span>GitHub</span></button></>}
       <div class="crumb">
         {f && <><strong title={f}>{st.base(f)}</strong>
           {r?.ok && <span class="branch"><GitBranch size={13} />{r.branch}</span>}
-          {st.dirty.value && <span class="dirty">Uncommitted changes</span>}</>}
+          {st.dirty.value && <span class="dirty">Uncommitted changes</span>}
+          {small.value && <Whence />}</>}
       </div>
       <nav>
         {st.siblings.value.length > 1 && <span class="folder"><button aria-label="Previous model in this folder" title="Previous model in this folder (←)" onClick={() => st.step(-1)}><ChevronLeft size={16} /></button>{st.siblings.value.indexOf(f!) + 1} of {st.siblings.value.length}<button aria-label="Next model in this folder" title="Next model in this folder (→)" onClick={() => st.step(1)}><ChevronRight size={16} /></button></span>}
@@ -208,12 +221,24 @@ function Title() {
   )
 }
 
+/** Under the name on a small screen: the two versions that are compared, or where the model is from. */
+function Whence() {
+  if (st.comparing.value) return <small class="pair"><em class="old">{st.sideName(st.oldId.value!)}</em><ChevronRight size={12} /><em class="new">{st.sideName(st.newId.value)}</em></small>
+  const f = st.file.value!, r = st.repo.value
+  const from = inZip(f) ? labelOf(f) : onGitHub(f) ? `${placeOf(f).repo.split('/')[1]}, ${refName(placeOf(f).ref)}` : r?.ok ? r.branch : ''
+  return from ? <small>{from}</small> : null
+}
+
 function Empty() {
+  const way = st.opening.value
+  if (way && !way.error) return <div class="empty"><p>Opening {way.name}</p></div>
+  if (small.value && shown.value.tree) return null
+  if (st.tree.value) return <div class="empty"><Box size={28} /><p>Choose a model from the list.</p>{!shown.value.tree && <button class="primary" onClick={() => toggle('tree')}>Show the list</button>}</div>
   return (
     <div class="empty">
       <svg viewBox="0 0 120 120" width="112" height="112" aria-hidden="true"><path d="M60 12 102 36v48L60 108 18 84V36z" class="e0" /><path d="M60 60v48l42-24V36z" class="e1" /><path d="M60 60 18 36v48l42 24z" class="e2" /><path d="M18 36 60 60l42-24M60 60v48" class="e0" /></svg>
       <h1>Open a 3D model</h1>
-      <p>{host.phone ? 'Choose a file, or tap one in your file manager.' : 'Drop a file here, or choose one.'} If it lives in a git repository, its history appears beside it.</p>
+      <p>{host.phone ? 'Choose a file, or tap one in your file manager.' : 'Drop a file or a zip here, or choose one.'} If it lives in a git repository, its history appears beside it.</p>
       <button class="primary" onClick={pickFile}>Choose a file</button>
       <button class="ghosty line" onClick={openGitHub}><FolderGit2 size={15} />Open from GitHub</button>
       <small>STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF, WRL</small>
@@ -408,6 +433,9 @@ function HistoryPanel() {
             'no-access': <><p>Android has not let Facet read the folders around this model. Allow it to see the model's git history, its textures and the other models beside it.</p><button class="ghosty line" onClick={() => host.phone!.askFileAccess()}><FolderKey size={15} />Allow file access</button></>,
             copy: <p>Another app handed over a copy of this model, so its folder and history are not known. Open it with Choose a file, or from the phone's own file manager.</p>,
             unsafe: <p>Git does not trust this folder because another user owns it. Run <code>git config --global --add safe.directory</code> with its path, then reopen the file.</p>,
+            zip: <p>A model in a zip has no history of its own. Use Compare with to see it beside another file.</p>,
+            'signed-out': <><p>GitHub shows the history of a file only after a sign-in.</p><button class="ghosty line" onClick={() => addRepository(st.slug.value ?? '', true)}>Add a token</button></>,
+            failed: <p>{r.detail}</p>,
           }[r.reason!]}</div>}
           {r?.ok && !l.length && <div class="note"><GitCommitHorizontal size={22} /><p>{r.tracked === false ? 'This file has not been committed yet. Its versions will show here once it is.' : 'No commits have changed this file yet.'}</p></div>}
           {l.length > 0 && <Work />}
@@ -476,8 +504,8 @@ function ViewPanel() {
   const [warm, setWarm] = useState(false)
   useEffect(() => { host.settings().then((x) => setWarm(x.keepWarm)) }, [])
   const T = (k: keyof typeof s, label: string, hint?: string) => <Toggle label={label} hint={hint} on={s[k] as boolean} set={(v) => set({ [k]: v } as any)} />
-  const f = st.file.value!, remote = onGitHub(f), r = st.repo.value
-  const web = remote ? page(placeOf(f)) : r?.ok && r.web && st.revisions.value[0] ? page({ repo: r.web.slice('https://github.com/'.length), ref: st.revisions.value[0].hash, path: r.rel }) : null
+  const f = st.file.value!, remote = !isLocal(f), r = st.repo.value
+  const web = onGitHub(f) ? page(placeOf(f)) : r?.ok && r.web && st.revisions.value[0] ? page({ repo: r.web.slice('https://github.com/'.length), ref: st.revisions.value[0].hash, path: r.rel }) : null
   const is = (l: object) => Object.entries(l).every(([k, v]) => (s as any)[k] === v)
   return (
     <aside class="view">

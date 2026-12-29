@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 
 vi.mock('../src/host', () => ({ host: {} }))
-import { addressIn, findModels, folderTree, holdsPath, modelsIn, repoName } from '../src/tree'
+import { addressIn, findModels, folderTree, holdsPath, matchIn, modelsIn, repoName } from '../src/tree'
 
 it('sorts folders and models by name, numbers in counting order', () => {
   const t = folderTree(['b/part10.stl', 'b/part2.stl', 'a/x.obj', 'top.glb', 'Base.stl'])
@@ -37,4 +37,13 @@ it('finds models by words of their file and folder names', () => {
 })
 it('lists models in the order they are shown, folders first', () => {
   expect(modelsIn(folderTree(['top.stl', 'b/2.stl', 'a/c/1.stl', 'a/z.stl']))).toEqual(['a/c/1.stl', 'a/z.stl', 'b/2.stl', 'top.stl'])
+})
+it('finds the open model in a zip by its name, then by its folders', () => {
+  expect(matchIn(['stl/Bracket.STL', 'stl/lid.stl'], 'hw/bracket.stl')).toMatchObject({ sure: 'stl/Bracket.STL' })
+  expect(matchIn(['out/left/a.stl', 'out/right/a.stl'], 'hw/right/a.stl').sure).toBe('out/right/a.stl')
+  expect(matchIn(['x/a.stl', 'y/a.stl', 'b.stl'], 'hw/a.stl')).toEqual({ sure: null, close: ['x/a.stl', 'y/a.stl'] })
+})
+it('suggests models with a similar name, the same format first', () => {
+  expect(matchIn(['bracket.obj', 'bracket-v1.stl', 'lid.stl'], 'bracket-v2.stl')).toEqual({ sure: null, close: ['bracket-v1.stl', 'bracket.obj'] })
+  expect(matchIn(['lid.stl'], 'bracket.stl')).toEqual({ sure: null, close: [] })
 })

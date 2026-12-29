@@ -6,10 +6,13 @@ const { pathToFileURL } = require('node:url')
 const git = require('./git.cjs')
 const touchpad = require('./touchpad.cjs')
 const connectGitHub = require('./github.cjs')
+const fetchOnce = require('./fetch-once.cjs')
+const keepDownloads = require('./downloads.cjs')
 
 const EXT = ['stl', 'obj', 'glb', 'gltf', 'ply', '3mf', 'fbx', 'dae', 'off', '3ds', 'amf', 'wrl']
 const DIST = path.join(__dirname, '..', 'build', 'dist')
 const isModel = (p) => EXT.includes(path.extname(p).slice(1).toLowerCase())
+const isZip = (p) => path.extname(p).toLowerCase() === '.zip'
 
 if (process.env.FACET_USER_DATA) app.setPath('userData', process.env.FACET_USER_DATA)
 
@@ -99,7 +102,7 @@ function start() {
     const st = state.get(win.id)
     st.wantShow = true
     if (file) assign(win, file)
-    if (st.ready) { if (file) win.webContents.send('file', file); else reveal(win) }
+    if (st.ready) { win.webContents.send('file', file); if (!file) reveal(win) }
     // A hidden window may be denied animation frames, so don't rely on its first frame alone.
     setTimeout(() => { if (!win.isDestroyed() && st.ready && !win.isVisible()) reveal(win) }, 1200)
     setTimeout(warm, 2500)
@@ -136,7 +139,12 @@ function start() {
       this.known = t
     },
   }
-  const github = connectGitHub({ fetch: (url, o) => net.fetch(url, o), store: token })
+  const github = connectGitHub({ fetch: (url, o) => net.fetch(url, o), fetchOnce, store: token })
+
+  const downloads = keepDownloads({
+    folder: path.join(app.getPath('userData'), 'downloads'), fetch: github.file,
+    tell: (p, got) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('download', p, got) },
+  })
 
   const roots = new Set()
   const root = (r) => { if (!roots.has(r)) throw new Error('Unknown repository'); return r }
@@ -147,18 +155,18 @@ function start() {
       const { win, st } = of(e)
       st.ready = true
       if (st.wantShow && !st.file) reveal(win)
-      return { file: st.file, version: app.getVersion() }
+      return { file: st.file, version: app.getVersion(), waiting: !st.wantShow }
     },
     /** First frame is on screen: show the window now, so it never flashes empty. */
     shown(e) { const { win, st } = of(e); if (st.wantShow && !win.isVisible()) reveal(win) },
     async open(e, file) {
       const { win } = of(e)
       if (!file) {
-        const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: '3D models', extensions: EXT }] })
+        const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: '3D models and zips', extensions: [...EXT, 'zip'] }] })
         if (r.canceled) return null
         file = r.filePaths[0]
       }
-      if (!isModel(file) || !fs.existsSync(file)) throw new Error('Not a model file this app can open')
+      if (!(isModel(file) || isZip(file)) || !fs.existsSync(file)) throw new Error('Not a model file this app can open')
       return file
     },
     async read(e, file, main) {
@@ -233,6 +241,20 @@ function start() {
     },
     githubSignOut: () => token.set(null),
     githubLfs: (_e, name, oid, size) => github.lfs(name, oid, size),
+    download: (_e, p) => downloads.get(p),
+    stopDownload: (_e, p) => downloads.stop(p),
+    part(_e, source, start, length) {
+      const file = downloads.fileOf(source) ?? path.resolve(source)
+      if (!downloads.fileOf(source) && !isZip(file)) throw new Error('Not a zip')
+      return downloads.part(file, start, length)
+    },
+    /** A model from GitHub or a zip: no file of this window is watched, and a file opened next gets a window of its own. */
+    showing(e, name) {
+      const { win, st } = of(e)
+      st.unwatch?.(); st.unwatch = null
+      st.file = name
+      win.setTitle(name + ' - Facet')
+    },
     fullscreen(e) { const { win } = of(e); win.setFullScreen(!win.isFullScreen()) },
   }
   const cachePath = (key) => {

@@ -5,7 +5,7 @@ export interface Revision {
   hash: string; author: string; date: string; subject: string; body: string; refs: string[]
   blob: string; status: string; path: string; from: string | null; size: number
 }
-export interface Repo { ok: boolean; reason?: 'no-git' | 'no-repo' | 'unsafe' | 'no-access' | 'copy'; detail?: string; root: string; rel: string; branch: string; tracked?: boolean; /** The repository's page on GitHub. */ web?: string | null }
+export interface Repo { ok: boolean; reason?: 'no-git' | 'no-repo' | 'unsafe' | 'no-access' | 'copy' | 'zip' | 'signed-out' | 'failed'; detail?: string; root: string; rel: string; branch: string; tracked?: boolean; /** The repository's page on GitHub. */ web?: string | null }
 export interface History { repo: Repo; revisions: Revision[]; dirty: boolean; truncated?: boolean }
 
 /** The models of a repository, as paths from its root. */
@@ -15,7 +15,8 @@ export interface RepoChanges { root: string; files: Record<string, 'new' | 'chan
 
 export interface Host {
   platform: string
-  ready(): Promise<{ file: string | null; version: string }>
+  /** `waiting` is a hidden window that nobody has asked for yet; it gets a `file` event later, with null when there is no file. */
+  ready(): Promise<{ file: string | null; version: string; waiting?: boolean }>
   shown(): Promise<void>
   open(file?: string): Promise<string | null>
   read(file: string, main: boolean): Promise<{ data: Uint8Array; mtime: number; size: number }>
@@ -52,11 +53,20 @@ export interface Host {
   githubSignOut(): Promise<void>
   /** A file that the repository `name` ("owner/name") keeps in Git LFS. */
   githubLfs(name: string, oid: string, size: number): Promise<Uint8Array>
+  /** Downloads a release file or a build's zip from this path of GitHub's API and keeps it, or does nothing if it is here already. */
+  download(path: string): Promise<void>
+  stopDownload(path: string): Promise<void>
+  /** Tells how many bytes of a download are here. */
+  onDownload(cb: (path: string, got: number) => void): () => void
+  /** Bytes of a zip on disk, or of a download, named `github:` and its path. A negative start counts from the end. */
+  part(source: string, start: number, length: number): Promise<{ data: Uint8Array; size: number }>
+  /** The window now shows something that is no file on this device. */
+  showing(name: string): Promise<void>
   /** Only on Android. */
   phone?: Phone
   /** The fingers on the touchpad while there are two or more, and the modifier keys held. Only on Windows. */
   onTouchpad?(cb: (fingers: PadFinger[], keys: string[]) => void): () => void
-  onFile(cb: (file: string) => void): () => void
+  onFile(cb: (file: string | null) => void): () => void
   onChanged(cb: (file: string) => void): () => void
 }
 /** What only a phone has. */

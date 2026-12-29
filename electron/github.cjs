@@ -4,18 +4,34 @@ const { createHash } = require('node:crypto')
 const LFS_TYPE = 'application/vnd.git-lfs+json'
 const NAME = /^[\w.-]+\/[\w.-]+$/
 
-/** `store` keeps the token: get() returns it or null, set(token) replaces it. */
-module.exports = function github({ fetch, store }) {
+/**
+ * `store` keeps the token: get() returns it or null, set(token) replaces it. `fetchOnce` is a fetch that answers with a
+ * redirect instead of following it.
+ */
+module.exports = function github({ fetch, fetchOnce, store }) {
   async function request(path, accept, query, token = store.get()) {
     if (typeof path !== 'string' || !path.startsWith('/')) throw new Error('Bad address')
     if (query && path !== '/graphql') throw new Error('Not allowed')
-    if (!token) throw new Error('401 Sign in to GitHub first')
-    const r = await fetch('https://api.github.com' + path, {
-      method: query ? 'POST' : 'GET', body: query || undefined,
-      headers: { Authorization: `Bearer ${token}`, Accept: accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-    })
-    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`)
+    // Public repositories can be read without a sign-in, but GraphQL can't.
+    if (query && !token) throw new Error('401 Sign in to GitHub first')
+    const r = await fetch('https://api.github.com' + path, { method: query ? 'POST' : 'GET', body: query || undefined, headers: headersOf(accept, token) })
+    await check(r)
     return new Uint8Array(await r.arrayBuffer())
+  }
+
+  const headersOf = (accept, token) => ({ ...(token ? { Authorization: `Bearer ${token}` } : {}), Accept: accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' })
+  async function check(r) { if (!r.ok) throw new Error(`${r.status} ${await r.text()}`) }
+
+  /** A file of a release or a build. GitHub sends it from another server, which must not get the token: Electron's own fetch would pass it on. */
+  async function file(path, signal) {
+    let r = await fetchOnce('https://api.github.com' + path, { headers: headersOf(path.includes('/releases/') ? 'application/octet-stream' : null, store.get()), signal })
+    const to = r.headers.get('location')
+    if (to) {
+      if (!to.startsWith('https:')) throw new Error("The download's address is not https")
+      r = await fetch(to, { signal })
+    }
+    await check(r)
+    return r
   }
 
   /** Keeps the token only if GitHub accepts it. */
@@ -46,5 +62,5 @@ module.exports = function github({ fetch, store }) {
     return data
   }
 
-  return { request, signIn, lfs }
+  return { request, signIn, lfs, file }
 }

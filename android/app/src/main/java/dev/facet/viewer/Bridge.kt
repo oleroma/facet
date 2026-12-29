@@ -28,6 +28,9 @@ class Bridge(private val activity: MainActivity, private val web: WebView, priva
     private val github = GitHub(tokens)
     private val lfs = LfsStore(File(activity.cacheDir, "lfs"), tokens::get)
     private val git = GitHistory(lfs)
+    private val downloads = Downloads(File(activity.cacheDir, "downloads"), fetch = github::file) { path, got ->
+        send("download", JSONObject().put("path", path).put("got", got).toString())
+    }
     private val thumbs = File(activity.cacheDir, "thumbs")
     private val workers = Executors.newCachedThreadPool()
     private val ready = ConcurrentHashMap<String, Content>()
@@ -108,6 +111,10 @@ class Bridge(private val activity: MainActivity, private val web: WebView, priva
         "githubSignIn" -> signIn(args.textOrNull(0))
         "githubSignOut" -> tokens.set(null)
         "githubLfs" -> githubLfs(args.getString(0), LfsPointer(args.getString(1), args.getLong(2)))
+        "download" -> downloads.get(args.getString(0))
+        "stopDownload" -> downloads.stop(args.getString(0))
+        "part" -> part(downloads.file(args.getString(0)), args.getLong(1), args.getInt(2))
+        "showing" -> activity.showOther(args.getString(0))
         else -> throw IOException("Unknown call $name")
     }
 
@@ -125,6 +132,11 @@ class Bridge(private val activity: MainActivity, private val web: WebView, priva
         if (main) activity.show(file)
         file.absoluteFile.parentFile?.let(folders::add)
         return JSONObject().put("data", JSONObject(pack(content(file)))).put("mtime", file.lastModified()).put("size", file.length())
+    }
+
+    private fun part(file: File, start: Long, length: Int): JSONObject {
+        val bytes = readPart(file, start, length)
+        return JSONObject().put("data", JSONObject(pack(Content(bytes.size.toLong()) { ByteArrayInputStream(bytes) }))).put("size", file.length())
     }
 
     private fun sibling(model: File, rel: String): File {

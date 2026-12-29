@@ -8,6 +8,7 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 
 - Open a file with the Open button, by dropping it on the window, or by making Facet the default viewer (View settings, App).
 - The panel on the left shows the repository as a tree of the folders that hold models. Click a model to open it. Models that git ignores are left out. Names in green are not committed yet, names in yellow have changed since the last commit. Type in "Find a model" to search them by file or folder name; Up, Down and Enter open one.
+- A zip opens like a model. The panel then shows the models in it, and the one with the open model's name can be compared. "Compare with" takes a zip too.
 - Drag the edge of a side panel to resize it, or double-click the edge to reset it.
 - Pick a version in the history to compare it with the current file, "What this commit changed" to see one commit, or "Compare with" for any other file. Dropping a file with Ctrl held compares it too.
 - Seven ways to compare: Changes, Heatmap, Overlay, Swipe, Side by side, Morph and Blink.
@@ -17,9 +18,17 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 
 ### GitHub
 
-The GitHub button opens models straight from your repositories, without a clone: with their history, from any branch, or as a comparison of what a pull request changes. A pasted link to a model, a repository or a pull request works too. Versions of a cloned model link to their commit.
+Add a repository once, as owner/name or with a pasted GitHub link, and Facet opens in it at every start, with the model that was open last. On the PC that is the GitHub button; on the phone, open the panel at the top left and tap the name in it. The same menu switches between the repositories that were added, or removes one.
 
-Sign in with a [token](https://github.com/settings/personal-access-tokens), or on Windows with the sign-in git already has. Facet only reads from GitHub. The token is kept encrypted on the device and never reaches the page.
+The panel then has four lists:
+
+- Files: the models of a branch, with their full history, without a clone.
+- Pulls: the models a pull request changes, each compared with how it was.
+- Releases and Builds: the zips and models attached to releases, and the files GitHub Actions kept. A zip opens in place like a folder. The model in it that has the name of the open one gets a Compare button; if none has, Facet asks which one it is.
+
+A cloned repository has the same lists. A link to a pull request or a model works in the field too.
+
+Public files need no sign-in. For private repositories, for history and for builds, make a [token](https://github.com/settings/personal-access-tokens) that may read contents, pull requests and actions of that one repository, or on Windows use the sign-in git already has. Facet only reads from GitHub. The token is kept encrypted on the device, never reaches the page, and is not sent to the servers that hold the downloads.
 
 | Key | Does | Key | Does |
 | --- | --- | --- | --- |
@@ -56,7 +65,7 @@ Needs Node.js 22 or newer, and for the Android app JDK 17 and the Android SDK (p
 | --- | --- |
 | `npm install` | Installs the packages |
 | `npm start` | Builds the page and runs the app |
-| `npm test` | Runs the mesh, diff, parser, preview, touch, touchpad, tree, GitHub and git tests |
+| `npm test` | Runs the mesh, diff, parser, preview, touch, touchpad, tree, zip, download, GitHub and git tests |
 | `npm run typecheck` | Checks the types |
 | `npm run dist` | Makes the installer in `build/release/` (on Linux this needs `wine`) |
 | `npm run build`, then `./gradlew assembleDebug` in `android/` | Makes the APK in `build/android/app/outputs/apk/debug/` |
@@ -72,18 +81,22 @@ Everything built goes in `build/`, which git ignores. The shared pipeline builds
 | `electron/main.cjs` | Main process: windows, tray, file access, what the page may read |
 | `electron/git.cjs` | Git: history of a file across renames, old versions, the models of a repository, LFS, watching the file |
 | `electron/github.cjs` | GitHub on Windows: keeps the token and sends the page's requests |
+| `electron/downloads.cjs`, `electron/fetch-once.cjs` | Files of releases and builds: downloads them once, keeps the latest 2 GB (1 GB on the phone) and reads parts of them |
 | `electron/touchpad.cjs` | Reads the fingers on a precision touchpad from Windows |
 | `electron/preload.cjs`, `src/host.ts` | The bridge between the page and the main process |
 | `src/host-android.ts` | The same bridge on Android |
-| `android/app/src/main/java/dev/facet/viewer/` | The Android app around the page: `MainActivity.kt` (the web view, opening and sharing), `Bridge.kt` (what the page may call), `Storage.kt` (files), `GitHistory.kt` and `Lfs.kt` (history), `GitHub.kt` (the token and requests) |
-| `src/github.ts` | GitHub addresses, repositories, history, versions and pull requests; the list of file formats |
-| `src/tree.ts` | Turns the list of a repository's models into folders, and searches it |
+| `android/app/src/main/java/dev/facet/viewer/` | The Android app around the page: `MainActivity.kt` (the web view, opening and sharing), `Bridge.kt` (what the page may call), `Storage.kt` (files), `GitHistory.kt` and `Lfs.kt` (history), `GitHub.kt` (the token and requests), `Downloads.kt` (files of releases and builds) |
+| `src/github.ts` | GitHub addresses, repositories, history, versions, pull requests, releases and builds; the list of file formats |
+| `src/zip.ts`, `src/archive.ts` | Reads zips piece by piece; the models in them, on disk or on GitHub |
+| `src/files.ts` | Sends each file call to the disk, GitHub or a zip, by its address |
+| `src/shelf.ts` | The repositories that were added |
+| `src/tree.ts` | Turns a list of models into folders, searches it, and finds the open model in a zip |
 | `src/store.ts` | App state and actions: opening, comparing, saved settings |
 | `src/thumbs.ts` | The previews of versions: the cache, the queue, and a whole repository in advance |
 | `src/engine/` | `parse.ts` (STL, OBJ) and `load.ts` (every format), `prepare.ts` (the first steps with any model), `mesh.ts` (topology, normals, outline edges), `diff.ts` (the diff itself), `pool.ts` (calls to the worker), `shapes.ts` (shapes for the tests) |
 | `src/workers/` | Off the main thread: `worker.ts` (loading and diffing), `thumbs.ts` (several of these compare versions for the previews), `painter.ts` (draws the previews) |
 | `src/view/` | `viewer.ts` (the main picture), `painter.ts` (the previews), `parts.ts` (the materials, surfaces and lines of both), `shaders.ts`, `controls.ts` (camera), `pad.ts` (touchpad gestures) |
-| `src/ui/` | Interface: `app.tsx` (panels and keys), `tree.tsx` (the repository on the left), `grip.tsx` (dragging the edges of the panels), `github.tsx` (the GitHub window), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
+| `src/ui/` | Interface: `app.tsx` (panels and keys), `tree.tsx` (the panel on the left), `models.tsx` (its rows), `bundles.tsx` (its pull requests, releases and builds), `match.tsx` (asks which model in a zip is meant), `grip.tsx` (dragging the edges of the panels), `github.tsx` (adding and choosing repositories), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
 | `packaging/` | Icons and the installer script, used by `electron-builder.yml` |
 | `scripts/` | The sample repository, and package installation for the hooks |
 | `test/` | Tests of the page and the Windows app; the Android app's are in `android/app/src/test/` |
