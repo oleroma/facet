@@ -1,0 +1,23 @@
+[package]
+name = "facet-library"
+description = "Finds models and their versions: on disk, in git, on GitHub and in zips"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+facet-engine = { path = "../engine" }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = "3"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+flate2 = "1.2.0"
+tempfile = "3.27.0"
