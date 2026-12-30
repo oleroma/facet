@@ -81,6 +81,8 @@ export const samples = signal<[number, number]>([0, 0])
 export interface Panels { tree: boolean; history: boolean; view: boolean }
 /** Screens without room for the picture and a panel on each side. */
 export const SMALL = matchMedia('(max-width: 760px), (max-height: 500px)')
+/** Windows without room for the picture and three panels. */
+export const NARROW = matchMedia('(max-width: 1100px)')
 export const panel = signal<Panels>((() => {
   const first = { tree: !SMALL.matches, history: true, view: false }
   try { return { ...first, ...JSON.parse(localStorage.getItem('panels') ?? '{}') } } catch { return first }
@@ -226,7 +228,12 @@ effect(() => {
   queueMicrotask(() => keep({ name, ref, path }))
 })
 
-const showTree = () => { panel.value = { ...panel.value, tree: true, ...(SMALL.matches ? { view: false } : {}) } }
+/** Opens a side panel. Without room for both, the repository and the settings take turns. */
+export function showPanel(k: 'tree' | 'view') {
+  const other = k === 'tree' ? 'view' : 'tree', p = panel.value
+  panel.value = { ...p, [k]: true, [other]: p[other] && !NARROW.matches && !SMALL.matches }
+}
+const showTree = () => showPanel('tree')
 
 /** Shows a repository in the panel, with this model of it or the one that was open there last. */
 export async function openRepo(name: string, at: { ref?: string; path?: string } = {}): Promise<boolean> {
@@ -254,8 +261,8 @@ export async function openRepo(name: string, at: { ref?: string; path?: string }
 }
 export const forgetRepo = drop
 
-/** At the start, back to the repository that was open last. */
-export function goHome() { if (!file.value && !asked && !opening.value && shelf.value[0]) return openRepo(shelf.value[0].name) }
+/** At the start, back to the repository that was open last, unless something else was opened meanwhile. */
+export function goHome(name = shelf.value[0]?.name) { if (name && !file.value && !asked && !opening.value && !tree.value) return openRepo(name) }
 
 /** Opens a model, or a zip of them, from this device. */
 export const open = (path: string) => (isZip(path) ? openZip(path) : openFile(path))

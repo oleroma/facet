@@ -233,7 +233,8 @@ function start() {
     },
     openUrl(_e, url) { if (!url.startsWith('https://github.com/')) throw new Error('Not allowed'); return shell.openExternal(url) },
     github: (_e, p, accept, query) => github.request(p, accept, query),
-    githubSignedIn: () => !!token.get(),
+    /** A token of the newer kind is made for chosen repositories; any other sign-in reaches all of them. */
+    githubSignedIn: () => { const t = token.get(); return t ? (t.startsWith('github_pat_') ? 'chosen' : 'all') : false },
     async githubSignIn(_e, typed) {
       const t = typed ?? (await git.githubToken())
       if (!t) throw new Error('Git on this computer is not signed in to GitHub. Paste a token instead.')

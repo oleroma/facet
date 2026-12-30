@@ -6,7 +6,7 @@ import * as st from '../store'
 import { inZip, openArchive, opened, rootOf, stopArchive, zipPlace, type Archive } from '../archive'
 import { addressIn, findModels, holds, matchIn } from '../tree'
 import { ago, bytes } from './bits'
-import { addRepository, Loading, Problem, Results, useLoad } from './github'
+import { Loading, Problem, Results, useLoad, askToken } from './github'
 import { Models, openModel, Row } from './models'
 
 /** Rows that were opened or closed by hand. The names say what they are, so they hold for every repository. */
@@ -23,7 +23,7 @@ export const openPull = (p: gh.PullItem) => { byHand.value = { ...byHand.value, 
 export function Bundles({ repo, kind, find }: { repo: string; kind: 'releases' | 'builds'; find: string }) {
   const r = useLoad(`${repo} ${kind}`, () => gh[kind](repo))
   const list = r.data?.filter((b) => foundIn(b, find))
-  if (r.error && kind === 'builds') return <><Problem text={r.error} /><p class="note">GitHub shows builds only to a token that may read Actions.<button class="ghosty line" onClick={() => addRepository(repo, true)}>Use another token</button></p></>
+  if (r.error && kind === 'builds') return <><Problem text={r.error} /><p class="note">GitHub shows builds only to a token that may read Actions.<button class="ghosty line" onClick={() => askToken(repo)}>Use another token</button></p></>
   return (
     <Results r={{ error: r.error, data: list }} none={find ? 'Nothing with that name.' : kind === 'releases' ? 'No release has a zip or a model.' : 'No build has left files.'}>
       {(b) => <BundleRows key={b.id} b={b} find={named(b, find) ? '' : find} />}

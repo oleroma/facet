@@ -78,7 +78,7 @@ export function Overlay() {
       const add = (n: string, a: Record<string, any>, t?: string) => { const e = document.createElementNS('http://www.w3.org/2000/svg', n); for (const k in a) e.setAttribute(k, a[k]); if (t) e.textContent = t; g.append(e); return e }
       const tag = (x: number, y: number, t: string) => { add('rect', { x: x - t.length * 4 - 9, y: y - 12, width: t.length * 8 + 18, height: 24, rx: 6, class: 'mbox' }); add('text', { x, y: y + 4.5, class: 'mtext' }, t) }
       const cfg = st.settings.peek()
-      if (cfg.bounds && !(st.comparing.peek() && cfg.mode === 'side')) {
+      if (cfg.bounds && st.model.peek() && !(st.comparing.peek() && cfg.mode === 'side')) {
         const { min, max } = v.box, mid = v.center
         const nx = v.controls.dir().x > 0 ? max.x : min.x, nz = v.controls.dir().z > 0 ? max.z : min.z
         const far = nx === max.x ? min.x : max.x

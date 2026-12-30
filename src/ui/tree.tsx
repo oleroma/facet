@@ -10,7 +10,7 @@ import { isLocal } from '../files'
 import { Find, int } from './bits'
 import { addressIn, findModels, folderTree, holdsPath, modelsIn, repoName } from '../tree'
 import { Bundles, Pulls } from './bundles'
-import { addRepository, Loading, Problem, Repositories, signIns, useLoad } from './github'
+import { askToken, browsing, Loading, Problem, Repositories, signIns, useLoad } from './github'
 import { chosen, Models, openModel } from './models'
 
 /** A search shows this many models at most, so that typing stays quick in a repository of any size. */
@@ -25,29 +25,26 @@ let finding = false
 
 /** Moves the keyboard to the search. At once if it can, or the first letters typed would act as shortcuts. */
 export function goFind() {
-  choosing.value = false
+  browsing.value = false
   finding = !field.current
   field.current?.focus()
   field.current?.select()
 }
 
-/** Whether the panel shows the repositories to choose from. */
-export const choosing = signal(false)
-
 export function TreePanel({ pick }: { pick: () => void }) {
   const t = st.tree.value, way = st.opening.value
   // Without anything to show in it, the panel is the place to choose something.
-  const choose = choosing.value || (!t && !way)
-  const done = () => { choosing.value = false }
+  const choose = browsing.value || (!t && !way)
+  const done = () => { browsing.value = false }
   const name = way?.name ?? (t ? repoName(t.root) : 'Repositories'), zip = !way && !!t && inZip(t.root)
   return (
     <aside class="tree" aria-label={zip ? 'Models in this zip' : 'Models in this repository'}>
       <div class="who">
-        <button class={`name ${choose ? 'on' : ''}`} aria-expanded={choose} title={t && !way ? `${t.root}\nChoose another repository` : undefined} onClick={() => { choosing.value = !choose }}>{zip ? <FileArchive size={16} /> : <FolderGit2 size={16} />}<b>{name}</b><ChevronDown size={14} /></button>
+        <button class={`name ${choose ? 'on' : ''}`} aria-expanded={choose} title={t && !way ? `${t.root}\nChoose another repository` : undefined} onClick={() => { browsing.value = !choose }}>{zip ? <FileArchive size={16} /> : <FolderGit2 size={16} />}<b>{name}</b><ChevronDown size={14} /></button>
         {!choose && t && !way && <Beside root={t.root} count={t.paths.length} />}
       </div>
-      {choose ? <div class="list"><Repositories chosen={done} add={() => { done(); addRepository() }} pick={() => { done(); pick() }} /></div>
-        : way ? <div class="list">{way.error ? <><Problem text={way.error} /><p class="note"><button class="ghosty line" onClick={way.again}>Try again</button><button class="ghosty line" onClick={() => addRepository(way.repo ?? '', true)}>Use another token</button></p></> : <Loading />}</div>
+      {choose ? <div class="list"><Repositories chosen={done} pick={() => { done(); pick() }} /></div>
+        : way ? <div class="list">{way.error ? <><Problem text={way.error} /><p class="note"><button class="ghosty line" onClick={way.again}>Try again</button><button class="ghosty line" onClick={() => askToken(way.repo ?? '')}>Use another token</button></p></> : <Loading />}</div>
         : <Shown key={`${t!.root} ${signIns.value}`} />}
     </aside>
   )

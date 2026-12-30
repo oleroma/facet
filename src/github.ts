@@ -1,6 +1,6 @@
 // Models that live on GitHub and were never copied here. A model has an address, github://owner/name/ref/path,
 // which works wherever the app takes a file path. The rules for its history are those of electron/git.cjs.
-import { host, type History, type Repo, type RepoModels, type Revision } from './host'
+import { host, type History, type Repo, type RepoModels, type Revision, type Reach } from './host'
 import { buildFile, releaseFile } from './archive'
 
 const PREFIX = 'github://'
@@ -36,7 +36,7 @@ export function explain(e: unknown): GitHubError {
   let said = ''
   try { said = JSON.parse(rest).message } catch { said = rest }
   if (code === '401') return new GitHubError(401, said.startsWith('Sign in') ? said : 'GitHub no longer accepts this sign-in. Sign in again.')
-  if (/rate limit/i.test(said)) return new GitHubError(+code, 'GitHub limits how often Facet may ask. Try again in a few minutes.')
+  if (/rate limit/i.test(said)) return new GitHubError(429, 'GitHub limits how often Facet may ask. Try again in a few minutes.')
   if (code === '404') return new GitHubError(404, 'GitHub cannot find this, or this sign-in may not read it.')
   if (code === '403') return new GitHubError(403, `This sign-in may not read that. ${said}`)
   return new GitHubError(+code, `GitHub answered: ${said || code}`)
@@ -254,6 +254,38 @@ export interface ChangeItem { path: string; from: string; status: 'added' | 'rem
 
 const repoItem = (r: any): RepoItem => ({ name: r.full_name, description: r.description, branch: r.default_branch, pushed: r.pushed_at, hidden: r.private })
 
+/** How many repositories it asks about at the same time. */
+const AT_ONCE = 20
+
+/** Whether GitHub answers this path for the sign-in there is. */
+async function allows(path: string): Promise<boolean> {
+  try { await json(path); return true } catch (e) {
+    if (e instanceof GitHubError && [403, 404].includes(e.status)) return false
+    throw e
+  }
+}
+/**
+ * Was the token made for this repository? GitHub does not tell, and lists every public one too. A private one can be
+ * read only then. A public one always can, but who works on it is answered only to a token made for it.
+ */
+const madeFor = (r: RepoItem) => allows(`/repos/${r.name}/${r.hidden ? 'branches' : 'collaborators'}?per_page=1`)
+
+/** The repositories of the person who signed in, the last changed first. For a token made for `chosen` ones, only those. */
+export async function repositories(reach: Reach): Promise<RepoItem[]> {
+  const all: RepoItem[] = []
+  for (let page = 1; page <= 5; page++) {
+    const l = await json(`/user/repos?sort=pushed&per_page=${PAGE}&page=${page}`)
+    all.push(...l.map(repoItem))
+    if (l.length < PAGE) break
+  }
+  if (reach === 'all') return all
+  const out: RepoItem[] = []
+  for (let i = 0; i < all.length; i += AT_ONCE) {
+    const some = all.slice(i, i + AT_ONCE), ok = await Promise.all(some.map(madeFor))
+    out.push(...some.filter((_, k) => ok[k]))
+  }
+  return out
+}
 export const repository = async (name: string) => repoItem(await json(`/repos/${name}`))
 
 export async function branches(repo: string): Promise<string[]> {

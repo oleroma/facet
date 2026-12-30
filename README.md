@@ -6,7 +6,7 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 
 ## Using it
 
-- Open a file with the Open button, by dropping it on the window, or by making Facet the default viewer (View settings, App).
+- Open a file with the Open button, by dropping it on the window, or by making Facet the default viewer (Settings, App).
 - The panel on the left shows the repository as a tree of the folders that hold models. Click a model to open it. Models that git ignores are left out. Names in green are not committed yet, names in yellow have changed since the last commit. Type in "Find a model" to search them by file or folder name; Up, Down and Enter open one.
 - A zip opens like a model. The panel then shows the models in it, and the one with the open model's name can be compared. "Compare with" takes a zip too.
 - Drag the edge of a side panel to resize it, or double-click the edge to reset it.
@@ -18,7 +18,7 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 
 ### GitHub
 
-Add a repository once, as owner/name or with a pasted GitHub link, and Facet opens in it at every start, with the model that was open last. On the PC that is the GitHub button; on the phone, open the panel at the top left and tap the name in it. The same menu switches between the repositories that were added, or removes one.
+Paste a token in the settings, under GitHub, and the panel on the left shows the repositories that the token was made for. If it is only one, Facet opens it right away. "Repo link" opens any public repository by its name, or with a link to it, to a model, a branch or a pull request; on the phone it is in the menu under the name at the top of the panel. Facet starts in the repository that was open last, with the model that was open in it.
 
 The panel then has four lists:
 
@@ -26,9 +26,9 @@ The panel then has four lists:
 - Pulls: the models a pull request changes, each compared with how it was.
 - Releases and Builds: the zips and models attached to releases, and the files GitHub Actions kept. A zip opens in place like a folder. The model in it that has the name of the open one gets a Compare button; if none has, Facet asks which one it is.
 
-A cloned repository has the same lists. A link to a pull request or a model works in the field too.
+A cloned repository has the same lists.
 
-Public files need no sign-in. For private repositories, for history and for builds, make a [token](https://github.com/settings/personal-access-tokens) that may read contents, pull requests and actions of that one repository, or on Windows use the sign-in git already has. Facet only reads from GitHub. The token is kept encrypted on the device, never reaches the page, and is not sent to the servers that hold the downloads.
+Public files need no sign-in. For private repositories, for history and for builds, make a [token](https://github.com/settings/personal-access-tokens) that may read contents, pull requests and actions of the repositories you choose, or on Windows use the sign-in git already has. Facet only reads from GitHub. The token is kept encrypted on the device, never reaches the page, and is not sent to the servers that hold the downloads.
 
 | Key | Does | Key | Does |
 | --- | --- | --- | --- |
@@ -89,14 +89,14 @@ Everything built goes in `build/`, which git ignores. The shared pipeline builds
 | `src/github.ts` | GitHub addresses, repositories, history, versions, pull requests, releases and builds; the list of file formats |
 | `src/zip.ts`, `src/archive.ts` | Reads zips piece by piece; the models in them, on disk or on GitHub |
 | `src/files.ts` | Sends each file call to the disk, GitHub or a zip, by its address |
-| `src/shelf.ts` | The repositories that were added |
+| `src/shelf.ts` | The repositories that were opened, the last one first |
 | `src/tree.ts` | Turns a list of models into folders, searches it, and finds the open model in a zip |
 | `src/store.ts` | App state and actions: opening, comparing, saved settings |
 | `src/thumbs.ts` | The previews of versions: the cache, the queue, and a whole repository in advance |
 | `src/engine/` | `parse.ts` (STL, OBJ) and `load.ts` (every format), `prepare.ts` (the first steps with any model), `mesh.ts` (topology, normals, outline edges), `diff.ts` (the diff itself), `pool.ts` (calls to the worker), `shapes.ts` (shapes for the tests) |
 | `src/workers/` | Off the main thread: `worker.ts` (loading and diffing), `thumbs.ts` (several of these compare versions for the previews), `painter.ts` (draws the previews) |
 | `src/view/` | `viewer.ts` (the main picture), `painter.ts` (the previews), `parts.ts` (the materials, surfaces and lines of both), `shaders.ts`, `controls.ts` (camera), `pad.ts` (touchpad gestures) |
-| `src/ui/` | Interface: `app.tsx` (panels and keys), `tree.tsx` (the panel on the left), `models.tsx` (its rows), `bundles.tsx` (its pull requests, releases and builds), `match.tsx` (asks which model in a zip is meant), `grip.tsx` (dragging the edges of the panels), `github.tsx` (adding and choosing repositories), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
+| `src/ui/` | Interface: `app.tsx` (panels and keys), `tree.tsx` (the panel on the left), `models.tsx` (its rows), `bundles.tsx` (its pull requests, releases and builds), `match.tsx` (asks which model in a zip is meant), `grip.tsx` (dragging the edges of the panels), `github.tsx` (signing in and choosing repositories), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
 | `packaging/` | Icons and the installer script, used by `electron-builder.yml` |
 | `scripts/` | The sample repository, and package installation for the hooks |
 | `test/` | Tests of the page and the Windows app; the Android app's are in `android/app/src/test/` |

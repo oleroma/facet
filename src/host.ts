@@ -13,6 +13,8 @@ export interface RepoModels { root: string; paths: string[]; /** Too many for Gi
 /** The models that differ from the last commit, by their path from the root: never committed, or changed since. */
 export interface RepoChanges { root: string; files: Record<string, 'new' | 'changed'> }
 
+/** What a sign-in to GitHub is for: everything the person has, or only repositories chosen when the token was made. */
+export type Reach = 'all' | 'chosen'
 export interface Host {
   platform: string
   /** `waiting` is a hidden window that nobody has asked for yet; it gets a `file` event later, with null when there is no file. */
@@ -47,7 +49,7 @@ export interface Host {
   openUrl(url: string): Promise<void>
   /** Reads a path of GitHub's API, or sends it a GraphQL query. The token stays on the other side. */
   github(path: string, accept?: string | null, query?: string | null): Promise<Uint8Array>
-  githubSignedIn(): Promise<boolean>
+  githubSignedIn(): Promise<Reach | false>
   /** Without a token, uses the GitHub sign-in that git has on this computer. */
   githubSignIn(token?: string): Promise<void>
   githubSignOut(): Promise<void>

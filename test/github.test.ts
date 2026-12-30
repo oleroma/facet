@@ -150,3 +150,15 @@ it('keeps what an error was when it is explained again', async () => {
   const e = await gh.repository('ann/cups').catch((x) => x)
   expect(gh.explain(e)).toMatchObject({ status: 404, message: e.message })
 })
+it('lists only the repositories a token was made for, and all of them for any other sign-in', async () => {
+  const repo = (full_name: string, hidden: boolean) => ({ full_name, private: hidden, default_branch: 'main', pushed_at: '', description: null })
+  ask.github.mockImplementation(async (p: string) => {
+    if (p.startsWith('/user/repos')) return enc([repo('ann/chosen', true), repo('ann/hidden', true), repo('ann/open', false), repo('ann/open-chosen', false)])
+    if (p === '/repos/ann/chosen/branches?per_page=1' || p === '/repos/ann/open-chosen/collaborators?per_page=1') return enc([])
+    throw new Error(p.includes('/collaborators') ? '403 {"message":"Resource not accessible by personal access token"}' : '404 {"message":"Not Found"}')
+  })
+  expect((await gh.repositories('chosen')).map((r) => r.name)).toEqual(['ann/chosen', 'ann/open-chosen'])
+  expect((await gh.repositories('all')).length).toBe(4)
+  ask.github.mockImplementation(async (p: string) => { if (p.startsWith('/user/repos')) return enc([repo('ann/a', true)]); throw new Error('403 {"message":"API rate limit exceeded"}') })
+  await expect(gh.repositories('chosen')).rejects.toThrow('limits how often')
+})

@@ -107,7 +107,7 @@ class Bridge(private val activity: MainActivity, private val web: WebView, priva
         "handlesBack" -> activity.handleBack(args.getBoolean(0))
         "openUrl" -> activity.openPage(args.getString(0))
         "github" -> github.request(args.getString(0), args.textOrNull(1), args.textOrNull(2))
-        "githubSignedIn" -> tokens.get() != null
+        "githubSignedIn" -> signedIn(tokens.get())
         "githubSignIn" -> signIn(args.textOrNull(0))
         "githubSignOut" -> tokens.set(null)
         "githubLfs" -> githubLfs(args.getString(0), LfsPointer(args.getString(1), args.getLong(2)))
@@ -184,6 +184,13 @@ class Bridge(private val activity: MainActivity, private val web: WebView, priva
         val aside = File(file.path + "." + UUID.randomUUID())
         aside.writeBytes(bytes)
         if (!aside.renameTo(file)) throw IOException("Could not keep ${file.name}")
+    }
+
+    /** A token of the newer kind is made for chosen repositories; any other sign-in reaches all of them. */
+    private fun signedIn(token: String?): Any = when {
+        token == null -> false
+        token.startsWith("github_pat_") -> "chosen"
+        else -> "all"
     }
 
     /** Keeps the token only if GitHub accepts it. */

@@ -54,12 +54,9 @@ main > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display
 
 .empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 24px; background: var(--bg); pointer-events: none; }
 .empty > * { pointer-events: auto; }
-.empty h1 { font-size: 24px; font-weight: 600; margin: 12px 0 0; letter-spacing: -.01em; }
 .empty p { color: var(--soft); max-width: 44ch; font-size: 14px; text-wrap: balance; }
-.empty .primary { margin-top: 8px; }
-.empty small { color: var(--faint); margin-top: 4px; }
-.e0 { fill: none; stroke: var(--soft); stroke-width: 1.5; stroke-linejoin: round; }
-.e1 { fill: var(--add); opacity: .85; } .e2 { fill: var(--del); opacity: .85; }
+.hint-next { position: absolute; left: 60px; right: 60px; top: 45%; text-align: center; font-size: 14px; color: var(--soft); pointer-events: none; }
+.token { display: grid; gap: 8px; } .token input { width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); font-family: var(--mono); user-select: text; } .token .problem { padding: 0; } .token .link { font-size: inherit; }
 
 /* Floating controls */
 .bar, .rail, .corner, .busy, .toast, .readout { background: var(--glass); border: 1px solid var(--line); border-radius: 11px; }
@@ -236,7 +233,7 @@ aside.tree { border-left: 0; border-right: 1px solid var(--line); }
 
 /* The GitHub window */
 .veil { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 24px; background: #0008; }
-.github { width: min(560px, 100%); height: min(680px, 100%); display: flex; flex-direction: column; overflow: clip; background: var(--panel); border: 1px solid var(--line); border-radius: 13px; }
+.github { width: min(460px, 100%); max-height: 100%; display: flex; flex-direction: column; overflow: clip; background: var(--panel); border: 1px solid var(--line); border-radius: 13px; }
 .github .tabs { min-height: 47px; } .github .tabs > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .github .tabs > .ico { flex: none; display: grid; padding: 0; } .end { margin-left: auto; }
 .github .list { padding: 6px 10px 12px; }
 .find { display: flex; align-items: center; gap: 8px; margin: 10px 12px 4px; padding: 0 10px; height: 36px; border: 1px solid var(--line); border-radius: 9px; color: var(--soft); } .find:focus-within { border-color: var(--soft); }
@@ -265,7 +262,7 @@ aside.tree { border-left: 0; border-right: 1px solid var(--line); }
   .swatches button, .swatches input { width: 32px; height: 32px; } .toggle i { width: 40px; height: 24px; border-radius: 12px; } .toggle i::after { width: 20px; height: 20px; } .toggle :checked + i::after { transform: translateX(16px); }
   .leaf { height: 44px; } .leaf.two { min-height: 54px; } .versus { font-size: 13px; line-height: 34px; padding: 0 12px; } .who { min-height: 54px; } .who .name { height: 42px; } .tree .branch { height: 36px; font-size: 13px; }
   .grip { width: 20px; } .grip.tree { margin-right: -14px; } .grip.view, .grip.history { margin-left: -10px; } .grip::before { left: 6px; } .grip:not(.tree)::before { left: 9px; }
-  .find, .tree .find { height: 44px; } .row { min-height: 56px; } .toast button { padding: 12px; } .place { min-height: 48px; }
+  .find, .tree .find, .token input { height: 44px; } .row { min-height: 56px; } .toast button { padding: 12px; } .place { min-height: 48px; }
   /* A wider handle than what is drawn. */
   .swipe { width: 48px; margin-left: -24px; } .swipe::before { left: 23px; } .swipe i { left: 12px; }
 }
@@ -274,7 +271,7 @@ aside.tree { border-left: 0; border-right: 1px solid var(--line); }
 @media (max-width: 760px), (max-height: 500px) {
   header { padding: 0 6px; gap: 2px; } header .mark, header .theme, .crumb .branch, header .dirty, .folder > :not(button) { display: none; }
   header .ghosty { padding: 0 8px; } .crumb { padding: 0 6px; display: grid; gap: 0; line-height: 1.3; } .crumb strong { font-size: 15px; } .crumb > small { overflow: hidden; text-overflow: ellipsis; } .crumb .pair { display: flex; } nav { gap: 0; } .folder { margin: 0; }
-  .veil { padding: 0; } .github { width: 100%; height: 100%; border: 0; border-radius: 0; } .veil.low { place-items: end stretch; } .sheet { width: 100%; border-width: 1px 0 0; border-radius: 16px 16px 0 0; }
+  .veil { padding: 16px; } .veil.low { padding: 0; } .veil.low { place-items: end stretch; } .sheet { width: 100%; border-width: 1px 0 0; border-radius: 16px 16px 0 0; }
   /* Over the picture, with some of it in sight to tap on. */
   .shade { position: fixed; inset: 48px 0 0; z-index: 11; background: #0009; }
   .app > aside.tree { grid-area: 2 / 1; position: fixed; left: 0; top: 48px; bottom: 0; width: min(344px, calc(100% - 48px)); z-index: 12; border-top: 0; border-right: 1px solid var(--line); font-size: 14.5px; }
