@@ -104,8 +104,8 @@ function readReport(api, pad, report) {
 
 let api
 /**
- * Calls `on(fingers, keys)` while two or more fingers rest on the touchpad and `win` has the focus,
- * and once more when they leave. Positions are in millimetres. Does nothing without a precision touchpad.
+ * Calls `on(fingers, keys)` from when two or more fingers rest on the touchpad until the last one leaves,
+ * and once more then, while `win` has the focus. Positions are in millimetres. Does nothing without a precision touchpad.
  */
 function watch(win, on) {
   if (process.platform !== 'win32') return
@@ -141,7 +141,7 @@ function watch(win, on) {
       for (let i = 0; i < reports; i++) {
         const fingers = readReport(api, pad, data.subarray(REPORTS_AT + i * length, REPORTS_AT + (i + 1) * length))
         if (!fingers || (fingers.length < 2 && !active)) continue
-        active = fingers.length > 1
+        active = fingers.length > 0
         on(fingers, Object.keys(KEYS).filter((k) => api.key(KEYS[k]) & 0x8000))
       }
     } catch (e) { give(e) }

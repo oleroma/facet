@@ -201,17 +201,43 @@ async function history(file, { limit = 300 } = {}) {
 
 /**
  * Every model in the repository around `file`, as paths from its root, or null when there is none.
- * `endings` are the file formats. Models that git ignores are left out, except `file` itself.
+ * `endings` are the file formats. Models that git ignores are left out, except `file` itself and those
+ * in the ignored folders that a model was opened from.
  */
 async function models(file, endings) {
   const repo = await info(file)
   if (!repo.ok) return null
-  const out = await text(repo.root, ['ls-files', '-z', '-t', '--cached', '--deleted', '--others', '--exclude-standard', '--', ...endings.map((e) => `:(icase)*.${e}`)])
+  const only = endings.map((e) => `:(icase)*.${e}`)
+  const out = await text(repo.root, ['ls-files', '-z', '-t', '--cached', '--deleted', '--others', '--exclude-standard', '--', ...only])
   const entries = out.split('\0').filter(Boolean).map((s) => ({ tag: s[0], path: s.slice(2) }))
   // Deleted files, and those that a sparse checkout leaves out, are only in the index.
   const missing = new Set(entries.filter((e) => e.tag === 'R' || e.tag === 'S').map((e) => e.path))
   const paths = new Set(entries.map((e) => e.path).filter((p) => !missing.has(p)))
+  const folders = openedIgnored.get(repo.root) ?? new Set()
+  const folder = await ignoredFolder(repo, paths.has(repo.rel))
+  if (folder) openedIgnored.set(repo.root, folders.add(folder))
+  // A folder that was deleted since has no models.
+  const more = await Promise.all([...folders].map((f) => text(path.join(repo.root, f), ['ls-files', '-z', '--full-name', '--others', '--', ...only]).catch(() => '')))
+  for (const p of more.flatMap((o) => o.split('\0')).filter(Boolean)) paths.add(p)
   return { root: repo.root, paths: [...paths.add(repo.rel)] }
+}
+
+/** The ignored folders that a model was opened from, by repository. They stay in the list when another model is opened. */
+const openedIgnored = new Map()
+
+/**
+ * The topmost ignored folder around a file, or the file's own folder when git ignores only the file.
+ * Null when neither is ignored, and for a file at the root, whose folder is the whole repository.
+ */
+async function ignoredFolder({ root, rel }, listed) {
+  const names = rel.split('/')
+  const ways = names.map((_, i) => names.slice(0, i + 1).join('/'))
+  // Git ends with an error when it ignores none of them.
+  const out = await text(root, ['check-ignore', '-z', '--stdin', '--no-index'], { input: ways.join('\0') + '\0' }).catch(() => '')
+  const ignored = new Set(out.split('\0'))
+  const top = ways.find((p) => ignored.has(p))
+  if (top !== rel) return top ?? null
+  return listed ? null : names.slice(0, -1).join('/') || null
 }
 
 /**

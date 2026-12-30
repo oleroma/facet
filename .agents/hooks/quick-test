@@ -5,5 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 bash scripts/ensure-deps.sh
 npm test
+# The Android app's own tests, only when the branch changed that app (parts).
+parts="$(bash .agents/python parts)"
+grep -qx apk <<<"$parts" || exit 0
 cd android
 ./gradlew testDebugUnitTest

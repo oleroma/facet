@@ -6,5 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 bash scripts/ensure-deps.sh
 npm run typecheck
+parts="$(bash .agents/python parts)"
+grep -qx apk <<<"$parts" || exit 0
 cd android
 ./gradlew lintDebug

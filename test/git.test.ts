@@ -56,6 +56,16 @@ it('lists every model of the repository, without ignored and deleted ones', asyn
   expect(await list('a é/deep/B.STL')).toEqual(all)
   // The open file is there even when git ignores it.
   expect(await list('own.off')).toEqual([...all, 'own.off'].sort())
+  // From an ignored folder, all its models are there, and they stay when another model is opened.
+  for (const p of ['out/v1/deep.OBJ', 'out/readme.md', 'cache/no.stl', 'parts/a.off', 'parts/b.off']) put(p)
+  writeFileSync(at('.gitignore'), '/out/\n/cache/\n*.off\n')
+  const opened = [...all, 'out/built.stl', 'out/v1/deep.OBJ'].sort()
+  expect(await list('out/v1/deep.OBJ')).toEqual(opened)
+  expect(await list('top.stl')).toEqual(opened)
+  // When git ignores the file and not its folder, that folder's models are there.
+  expect(await list('parts/a.off')).toEqual([...opened, 'parts/a.off', 'parts/b.off'].sort())
+  rmSync(at('out/v1'), { recursive: true }); rmSync(at('parts'), { recursive: true })
+  expect(await list('top.stl')).toEqual([...all, 'out/built.stl'].sort())
   // A sparse checkout leaves files out that are still in the index.
   git1('update-index', '--skip-worktree', 'top.stl'); rmSync(at('top.stl'))
   expect(await list('new/fresh.glb')).not.toContain('top.stl')

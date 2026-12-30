@@ -61,6 +61,9 @@ class GitHistory(private val lfs: LfsStore) {
     private data class Compared(val file: File, val modified: Long, val size: Long, val stored: ObjectId)
     private val unchanged = ConcurrentHashMap<Compared, Boolean>()
 
+    /** The ignored folders that a model was opened from, by repository. They stay in the list when another model is opened. */
+    private val openedIgnored = ConcurrentHashMap<String, MutableSet<String>>()
+
     init {
         QuietSystemReader.install()
     }
@@ -80,18 +83,44 @@ class GitHistory(private val lfs: LfsStore) {
 
     /**
      * Every model in the repository around [file], or null when there is none. Models that git ignores
-     * are left out, except [file] itself.
+     * are left out, except [file] itself and those in the ignored folders that a model was opened from.
      */
     fun models(file: File): RepoModels? {
         val repo = find(file) ?: return null
         val own = file.canonicalFile.relativeTo(repo.workTree.canonicalFile).invariantSeparatorsPath
+        val folders = openedIgnored.getOrPut(repo.workTree.path) { ConcurrentHashMap.newKeySet() }
+        ignoredFolder(repo, own)?.let(folders::add)
         val paths = TreeWalk(repo).use { walk ->
-            walk.addTree(DirCacheIterator(repo.readDirCache()))
-            walk.addTree(FileTreeIterator(repo))
-            walk.getTree(DISK, FileTreeIterator::class.java).setDirCacheIterator(walk, INDEX)
-            generateSequence { if (walk.next()) walk else null }.mapNotNull { modelAt(it) }.toSet()
+            addIndexAndDisk(repo, walk)
+            generateSequence { if (walk.next()) walk else null }.mapNotNull { modelAt(it, folders) }.toSet()
         }
         return RepoModels(repo.workTree.path, paths + own)
+    }
+
+    private fun addIndexAndDisk(repo: Repository, walk: TreeWalk) {
+        walk.addTree(DirCacheIterator(repo.readDirCache()))
+        // JGit takes ignored folders for empty ones otherwise. [modelAt] decides which to step into.
+        walk.addTree(FileTreeIterator(repo).apply { setWalkIgnoredDirectories(true) })
+        walk.getTree(DISK, FileTreeIterator::class.java).setDirCacheIterator(walk, INDEX)
+    }
+
+    /**
+     * The topmost ignored folder around the file at [path], or the file's own folder when git ignores only the
+     * file. Null when neither is ignored, and for a file at the root, whose folder is the whole repository.
+     */
+    private fun ignoredFolder(repo: Repository, path: String): String? = TreeWalk(repo).use { walk ->
+        addIndexAndDisk(repo, walk)
+        walk.filter = PathFilter.create(path)
+        while (walk.next()) {
+            val ignored = walk.getTree(DISK, FileTreeIterator::class.java)?.isEntryIgnored ?: return null
+            when {
+                walk.isSubtree && ignored -> return walk.pathString
+                walk.isSubtree -> walk.enterSubtree()
+                !ignored || walk.getTree(INDEX, DirCacheIterator::class.java) != null -> return null
+                else -> return path.substringBeforeLast('/', "").ifEmpty { null }
+            }
+        }
+        return null
     }
 
     /** The models in the repository around [file] that were never committed, or have changed since. */
@@ -120,13 +149,15 @@ class GitHistory(private val lfs: LfsStore) {
         return if (same) null else Change.CHANGED
     }
 
-    /** The model that [walk] is at, if it is one. Steps into a folder unless git ignores it. */
-    private fun modelAt(walk: TreeWalk): String? {
+    /** The model that [walk] is at, if it is one. Steps into a folder unless git ignores it and it isn't in one of [folders]. */
+    private fun modelAt(walk: TreeWalk, folders: Set<String> = emptySet()): String? {
         val onDisk = walk.getTree(DISK, FileTreeIterator::class.java) ?: return null
         val tracked = walk.getTree(INDEX, DirCacheIterator::class.java) != null
         // Names are cheap to check; the ignore rules are not.
         val wanted = walk.isSubtree || (walk.getFileMode(DISK).objectType == Constants.OBJ_BLOB && isModel(walk.nameString))
-        if (!wanted || (!tracked && onDisk.isEntryIgnored)) return null
+        if (!wanted) return null
+        val opened = folders.any { walk.pathString == it || walk.pathString.startsWith("$it/") }
+        if (!tracked && !opened && onDisk.isEntryIgnored) return null
         if (!walk.isSubtree) return walk.pathString
         walk.enterSubtree()
         return null

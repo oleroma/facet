@@ -9,8 +9,8 @@ export const besidePointer = (x: number, y: number) => ({ left: `${x + RIGHT}px`
 export type Panel = 'tree' | 'view' | 'history'
 export type Widths = Record<Panel, number>
 /** How wide the side panels are until they are dragged, in pixels, and the least they stay readable at. */
-export const WIDTHS: Widths = { tree: 236, view: 272, history: 316 }
-const LEAST: Widths = { tree: 160, view: 230, history: 250 }
+export const WIDTHS: Widths = { tree: 272, view: 272, history: 316 }
+const LEAST: Widths = { tree: 200, view: 230, history: 250 }
 /** What the panels leave to the picture. */
 const PICTURE = 320
 
