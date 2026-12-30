@@ -1,5 +1,6 @@
 //! Facet on a computer: the window, the hidden Facet that waits for the next file, and where things are kept.
 
+use crate::launch::Early;
 use crate::prefs::{Bounds, Prefs};
 use crate::state::{Line, State};
 use facet_library::archive::Archives;
@@ -9,6 +10,7 @@ use facet_library::git::GitProgram;
 use facet_library::github::{GitHub, Tokens};
 use facet_library::web::Internet;
 use facet_library::{FORMATS, Library, Res, is_model, is_zip};
+use facet_view::gpu::{Kit, keep_shaders, most_samples, save_shaders};
 use rune::credentials::Credentials;
 use rune::{App, FileDialogOptions, Titlebar, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, WindowPlacement};
 use std::cell::RefCell;
@@ -16,13 +18,17 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ID: &str = "dev.facet.viewer";
 /// Starts a Facet without a window, which opens the next file at once.
 const WAIT: &str = "--wait";
 /// Ends the one that waits.
 const STOP: &str = "--stop";
+/// Makes everything that would slow down the next start, without a window. The installer does this.
+const PREPARE: &str = "--prepare";
+/// The compiled shaders, in the folder of the settings.
+const SHADERS: &str = "shaders.bin";
 /// The next one waits its turn until the file that was just opened is on screen.
 const PAUSE: Duration = Duration::from_millis(2500);
 /// Room for downloaded zips.
@@ -162,6 +168,18 @@ fn file_in(args: &[OsString], folder: &Path) -> Option<String> {
     files.into_iter().find(known).map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Makes the shaders, so the first start finds them.
+fn prepare(samples: u32) -> Result<(), String> {
+    use rune::render::Gpu;
+    rune::gpu::register_wgsl_compiler();
+    let gpu = Gpu::try_with_features(Gpu::instance(), None, rune_gpu::Features::empty())?;
+    let kit = Kit::new(&gpu.device, most_samples(Some(&gpu.adapter), samples), None);
+    // What the window of a computer is drawn in.
+    kit.blit(&gpu.device, rune_gpu::TextureFormat::Bgra8Unorm);
+    save_shaders();
+    rune::warm_gpu_cache()
+}
+
 pub fn run() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let has = |what: &str| args.iter().any(|a| a == what);
@@ -169,6 +187,14 @@ pub fn run() {
     let folder = user_folder();
     let prefs = Prefs::read(&folder);
     rune::set_app_id(ID);
+    rune::set_gpu_power_preference(rune_gpu::PowerPreference::HighPerformance);
+    keep_shaders(folder.join(SHADERS), crate::VERSION);
+    if has(PREPARE) {
+        if let Err(e) = prepare(prefs.look.msaa) {
+            eprintln!("The next start could not be prepared: {e}");
+        }
+        return;
+    }
     if !headless && (waits || prefs.keep_warm || has(STOP)) {
         // The one that waits takes the file over.
         if !rune::single_instance(ID) || has(STOP) {
@@ -181,12 +207,17 @@ pub fn run() {
     }
     let file = if headless { std::env::var("FACET_OPEN").ok() } else { file_in(&args, &std::env::current_dir().unwrap_or_default()) };
 
-    let line = Line::default();
+    let (line, early) = (Line::default(), Early::default());
+    if !headless && !waits {
+        early.begin(prefs.look.msaa, &line);
+    }
     let app = App::new(crate::spec());
     line.connect(app.handle());
     let (mine, kept) = (line.clone(), folder.clone());
     let app = app.init(move || {
         let mut s = State::new(mine.clone(), library(&kept, &mine), kept);
+        s.launch.bare = !headless;
+        s.launch.with_model = file.is_some();
         match file {
             Some(f) => s.open(&f),
             None if waits => {}
@@ -194,7 +225,10 @@ pub fn run() {
         }
         s
     });
-    let app = crate::hooks(app, &line).app_id(ID).titlebar(Titlebar::new(crate::ui::TITLE)).gpu_power_preference(rune_gpu::PowerPreference::HighPerformance).on_placement(placed);
+    let app = crate::hooks(app, &line, early.clone()).app_id(ID).titlebar(Titlebar::new(crate::ui::TITLE)).on_placement(placed);
+    // Rune's own way to begin without a graphics card, for the first look at the window.
+    let shown = line.clone();
+    let app = app.cpu_first(rune::CpuFirst::Gpu).on_ready(move |_| shown.tell(|s, _| s.appeared()));
     let app = match prefs.bounds {
         Some(b) => app.window_placement(placement(b)),
         None => app,
@@ -205,14 +239,14 @@ pub fn run() {
     #[cfg(windows)]
     crate::touchpad::watch(line.clone());
     let app = app.args([]);
-    if waits { wait(app, &line).run() } else { app.run() }
+    if waits { wait(app, &line, early).run() } else { app.run() }
 }
 
 /// Makes this Facet wait without a window for the next file. Then it is a window like any other, and a new one waits.
-fn wait(app: App<State>, line: &Line) -> App<State> {
+fn wait(app: App<State>, line: &Line, early: Early) -> App<State> {
     let tray = Mutex::new(tray(app.handle(), line));
     let gone = RefCell::new(false);
-    let handle = app.handle();
+    let (handle, line) = (app.handle(), line.clone());
     app.windowless()
         .on_open_args(move |s: &mut State, launch, tx| {
             if launch.args().iter().any(|a| a == STOP) {
@@ -221,11 +255,16 @@ fn wait(app: App<State>, line: &Line) -> App<State> {
             if launch.args().iter().any(|a| a == WAIT) || gone.replace(true) {
                 return;
             }
+            s.launch.asked = Some(Instant::now());
+            early.begin(s.look().msaa, &line);
             drop(tray.lock().unwrap().take());
             rune::release_instance();
             wait_later();
             match file_in(launch.args(), launch.cwd().unwrap_or(Path::new(""))) {
-                Some(f) => s.open(&f),
+                Some(f) => {
+                    s.launch.with_model = true;
+                    s.open(&f);
+                }
                 None => s.start(),
             }
             handle.open();

@@ -148,7 +148,8 @@ impl State {
 }
 
 pub fn picture(s: &State, k: &Kit) -> El {
-    let view = rune::effect(SLOT)
+    let place = if s.launch.bare { el() } else { rune::effect(SLOT) };
+    let view = place
         .key("picture")
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .label("The model")

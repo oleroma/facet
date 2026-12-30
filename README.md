@@ -55,7 +55,7 @@ They are in the settings panel (V) and are kept between sessions, except those t
 - **Camera and backdrop:** field of view, orthographic, inertia, grid, backdrop, up axis.
 - **Trackpad:** which keys turn the view while held (Shift by default), and speed.
 - **Differences:** colours (Git, colour-blind, neon), which markers to show, and whether new triangles on an unchanged curve count as changes.
-- **App:** make Facet the default viewer, and stay ready in the background so files open at once (Windows only; Android does this itself).
+- **App:** make Facet the default viewer, and stay ready in the background so files open at once (Windows only; Android does this itself). At the bottom, on a computer, how long the last start took: until the window was there, and until the model was.
 
 ## Building
 
@@ -77,14 +77,18 @@ Everything built goes in `build/`, which git ignores. The shared pipeline builds
 
 A debug build can draw a picture of itself without a window, also on a computer without a graphics card: `FACET_OPEN=<model> facet --snap picture.png --settle`. `FACET_USER_DATA` points Facet at another settings folder.
 
+### Starting fast
+
+Windows compiles a program's shaders anew at every start unless the program keeps them, so Facet keeps them in `shaders.bin` in its settings folder. A new version makes them again: the installer runs `Facet.exe --prepare` for that, which opens no window. The graphics card gets ready while the window opens, and the window shows first, without the model.
+
 ## Map of the code
 
 | Path | What is there |
 | --- | --- |
 | `crates/engine/` | Models, without any drawing: `load/` and `parse.rs` (every format), `mesh.rs` (topology, normals, outline edges), `diff.rs` (the diff itself), `rigid.rs` (parts that only moved), `scene.rs` (textures and materials), `bvh.rs` (what is under the pointer), `model.rs` (all of it for one model), `shapes.rs` (shapes for the tests) |
 | `crates/library/` | Where models come from: `git.rs` (history across renames, old versions, LFS), `github.rs`, `archive.rs` (zips), `downloads.rs` (keeps the latest files of releases and builds), `tree.rs` (folders and search), `shelf.rs` (repositories that were opened), `cache.rs` (the previews on disk), `watch.rs` (the open file changing). `lib.rs` sends each call to the disk, GitHub or a zip by its address, and has the list of formats |
-| `crates/view/` | The picture: `camera.rs` (turning, moving, zooming), `pad.rs` (touchpad gestures), `look.rs` (every setting of the picture), `viewer.rs` (what is shown), `painter.rs` (the previews), `gpu/` (drawing it) |
-| `crates/app/src/` | The app: `state.rs` (everything it knows), `open.rs`, `compare.rs`, `github.rs` and `thumbs.rs` (what it does), `prefs.rs` (saved settings), `keys.rs`, `gfx.rs` (puts the picture in the window) |
+| `crates/view/` | The picture: `camera.rs` (turning, moving, zooming), `pad.rs` (touchpad gestures), `look.rs` (every setting of the picture), `viewer.rs` (what is shown), `painter.rs` (the previews), `gpu/` (drawing it, and `shaders.rs`, which keeps the compiled shaders) |
+| `crates/app/src/` | The app: `state.rs` (everything it knows), `open.rs`, `compare.rs`, `github.rs` and `thumbs.rs` (what it does), `prefs.rs` (saved settings), `keys.rs`, `gfx.rs` (puts the picture in the window), `launch.rs` (starting fast) |
 | `crates/app/src/ui/` | Interface: `mod.rs` (the window), `title.rs`, `stage.rs` (gestures and labels over the picture), `corner.rs` (numbers), `compare.rs` (the bar for comparing), `tree.rs`, `bundles.rs` and `github.rs` (the panel on the left), `matching.rs` (asks which model in a zip is meant), `history.rs`, `settings.rs`, `bits.rs` (small controls) |
 | `crates/app/src/desktop.rs`, `touchpad.rs` | Computers only: the tray, staying ready in the background, dialogs, and the fingers on a precision touchpad |
 | `crates/app/src/android.rs` | Android only: calls `Host.kt` for what needs Android's own libraries |

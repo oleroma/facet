@@ -58,7 +58,7 @@ fn main() {
     let d = old.as_ref().map(|old| Arc::new(compare(old, &now, false, BUDGET)));
     let tol = d.as_ref().map_or(0., |d| number("tol", d.noise_floor()));
     let start = Instant::now();
-    let kit = Arc::new(Kit::new(device, queue, facet_view::gpu::most_samples(Some(&gpu.adapter), l.msaa), None));
+    let kit = Arc::new(Kit::new(device, facet_view::gpu::most_samples(Some(&gpu.adapter), l.msaa), None));
     println!("pipelines: {:?}", start.elapsed());
 
     let (w, h, pixels) = if get("small").is_some() {

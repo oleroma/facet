@@ -9,6 +9,7 @@ mod gfx;
 mod github;
 mod icons;
 mod keys;
+mod launch;
 mod open;
 mod place;
 mod platform;
@@ -49,9 +50,9 @@ pub(crate) fn spec() -> AppSpec<State> {
 }
 
 /// What the app of a phone and that of a computer have in common.
-pub(crate) fn hooks(app: App<State>, line: &Line) -> App<State> {
+pub(crate) fn hooks(app: App<State>, line: &Line, early: launch::Early) -> App<State> {
     let line = line.clone();
-    app.on_key_up_capture(keys::release).on_focus(|s: &mut State, on, _: &mut Tx| if on { s.refresh() } else { s.hold(false) }).compositor(gfx::Gfx::new(line))
+    app.on_key_up_capture(keys::release).on_focus(|s: &mut State, on, _: &mut Tx| if on { s.refresh() } else { s.hold(false) }).compositor(gfx::Gfx::new(line, early))
 }
 
 fn setup(s: &mut State, wake: Waker) {
