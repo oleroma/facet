@@ -2,34 +2,29 @@ name: Tools
 description: What the CI machine needs before the hooks run, for fallback.yml and cache.yml
 inputs:
   part:
-    description: The part this machine builds, in a repo that shares a build among several
+    description: "The app this machine builds: exe or apk"
     default: ""
-outputs:
-  node-cache-hit:
-    description: Whether npm's and Electron's downloads were all in the cache
-    value: ${{ steps.node.outputs.cache-hit }}
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-      with:
-        node-version: 24
-    - id: node
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+    # Rust comes with the machine and reads its version from rust-toolchain.toml.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      id: rust
       with:
         path: |
-          ~/AppData/Local/npm-cache
-          ~/AppData/Local/electron/Cache
-          ~/AppData/Local/electron-builder/Cache
-        key: node-${{ hashFiles('package-lock.json') }}
-        restore-keys: node-
+          ~/.cargo/registry
+          ~/.cargo/git/db
+          build/target
+          build/tools
+        key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+        restore-keys: cargo-${{ runner.os }}-
     - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
       with:
         distribution: temurin
         java-version: 17
     - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
       with:
-        packages: "platforms;android-36 build-tools;36.0.0"
+        packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358"
     - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
       with:
         cache-provider: basic
@@ -38,5 +33,30 @@ runs:
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.gradle/caches/build-cache-1
-        key: gradle-build-cache-${{ github.run_id }}
-        restore-keys: gradle-build-cache-
+        key: gradle-build-cache-${{ runner.os }}-${{ github.run_id }}
+        restore-keys: gradle-build-cache-${{ runner.os }}-
+    # Rune takes most of an hour to compile, so what it made is saved at once, before anything can fail.
+    # Errors in Facet's own code don't matter here: the build finds them again and shows them.
+    - if: steps.rust.outputs.cache-hit != 'true'
+      id: rune
+      shell: bash
+      env:
+        PART: ${{ inputs.part }}
+      run: |
+        if [ "$PART" = apk ]; then
+          (cd android && ./gradlew cargoBuild) || true
+          made=build/target/aarch64-linux-android/release
+        else
+          cargo test --workspace --release --locked --no-run || true
+          made=build/target/release
+        fi
+        if compgen -G "$made/deps/librune-*.rlib"; then echo "made=true" >> "$GITHUB_OUTPUT"; fi
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      if: steps.rune.outputs.made == 'true'
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git/db
+          build/target
+          build/tools
+        key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}

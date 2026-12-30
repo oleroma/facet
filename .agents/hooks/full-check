@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Full checks, run once per feature before the merge by agent-check: the type check, which vite
-# leaves out of builds, and Android's lint. The quick tests already ran in the builds, so they
-# aren't repeated.
+# Full checks, run once per feature before the merge by agent-check: Rust's formatting and lints, and Android's lint. The quick tests already
+# ran in the builds, so they aren't repeated.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-bash scripts/ensure-deps.sh
-npm run typecheck
-parts="$(bash .agents/python parts)"
+source .agents/hooks/tools/rust.sh
+parts="${1:-$(bash .agents/python parts)}"
+if [ "${1:-}" != apk ]; then
+  cargo fmt --all --check
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+fi
 grep -qx apk <<<"$parts" || exit 0
 cd android
 ./gradlew lintDebug

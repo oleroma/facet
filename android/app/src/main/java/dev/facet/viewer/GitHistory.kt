@@ -28,7 +28,7 @@ import org.eclipse.jgit.treewalk.filter.AndTreeFilter
 import org.eclipse.jgit.treewalk.filter.PathFilter
 import org.eclipse.jgit.treewalk.filter.TreeFilter
 
-/** One version of a file. The names are those the page expects (Revision in src/host.ts). */
+/** One version of a file. */
 data class Revision(
     val hash: String, val author: String, val date: String, val subject: String, val body: String, val refs: List<String>,
     val blob: String, val status: String, val path: String, val from: String?, val size: Long,
@@ -41,17 +41,17 @@ data class History(val repo: RepoInfo, val revisions: List<Revision>, val dirty:
 /** The models of a repository, as paths from [root]. */
 data class RepoModels(val root: String, val paths: Set<String>)
 
-/** How a model differs from the last commit. The ids are those the page expects (RepoChanges in src/host.ts). */
+/** How a model differs from the last commit. Rust knows it by [id] (crates/app/src/android.rs). */
 enum class Change(val id: String) { NEW("new"), CHANGED("changed") }
 
 /** The models that differ from the last commit, by their path from [root]. */
 data class RepoChanges(val root: String, val files: Map<String, Change>)
 
-/** Bytes to send to the page, read only when it asks for them. */
+/** Bytes that are read only when they are needed. */
 class Content(val size: Long, val open: () -> InputStream)
 
 /**
- * The history of a model in the repository around it. The rules are those of electron/git.cjs, which
+ * The history of a model in the repository around it. The rules are those of crates/library/src/git.rs, which
  * asks the git program instead; the tests of both use the same cases.
  */
 class GitHistory(private val lfs: LfsStore) {
@@ -161,6 +161,18 @@ class GitHistory(private val lfs: LfsStore) {
         if (!walk.isSubtree) return walk.pathString
         walk.enterSubtree()
         return null
+    }
+
+    /** The top of the repository around [file], or null when there is none. */
+    fun rootOf(file: File): String? = find(file)?.workTree?.path
+
+    /** The file that the Git LFS pointer in [bytes] stands for, which is on disk in [folder]. */
+    fun smudge(folder: File, bytes: ByteArray): Content {
+        val pointer = LfsPointer.parse(bytes)
+        val repo = find(File(folder, "model"))
+        if (pointer == null || repo == null) return Content(bytes.size.toLong()) { bytes.inputStream() }
+        val real = lfs.get(repo, pointer)
+        return Content(real.length()) { real.inputStream() }
     }
 
     /** The content of a git object. With [local], only if that needs no download. */

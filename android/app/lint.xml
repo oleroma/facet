@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Rune's sources are compiled with the app but are not ours to change. -->
+    <issue id="all">
+        <ignore path="**/dev/rune/**" />
+    </issue>
+</lint>

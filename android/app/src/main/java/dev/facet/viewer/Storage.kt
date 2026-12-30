@@ -1,18 +1,11 @@
 package dev.facet.viewer
 
 import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.icu.text.Collator
-import android.icu.text.RuleBasedCollator
 import android.net.Uri
 import android.os.Environment
-import android.os.FileObserver
-import android.os.Handler
-import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
@@ -64,14 +57,6 @@ class Storage(private val context: Context) {
         copies.listFiles().orEmpty().filter { it.lastModified() < limit }.forEach { it.deleteRecursively() }
     }
 
-    fun modelsBeside(file: File): List<File> {
-        val order = (Collator.getInstance() as RuleBasedCollator).apply {
-            numericCollation = true
-            strength = Collator.PRIMARY
-        }
-        return file.parentFile?.listFiles().orEmpty().filter { it.isFile && isModel(it.name) }.sortedWith { a, b -> order.compare(a.name, b.name) }
-    }
-
     /** Saves to the Facet album in Pictures and returns where. */
     fun savePicture(name: String, png: ByteArray): String {
         val folder = "${Environment.DIRECTORY_PICTURES}/Facet"
@@ -93,12 +78,6 @@ class Storage(private val context: Context) {
         return "$folder/$name"
     }
 
-    fun copyPicture(png: ByteArray) {
-        ShareProvider.pictureFile(context).writeBytes(png)
-        val clip = ClipData.newUri(context.contentResolver, "Facet", ShareProvider.picture())
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-    }
-
     /** Opens the phone's file manager in the model's folder. */
     fun showFolder(file: File) {
         val folder = file.parentFile ?: return
@@ -116,43 +95,5 @@ class Storage(private val context: Context) {
 
     private companion object {
         const val COPY_LIFETIME_MS = 7L * 24 * 60 * 60 * 1000
-    }
-}
-
-/** Watches one file through its folder, because exporters replace files instead of writing to them. */
-class FileWatch(private val file: File, private val changed: () -> Unit) : AutoCloseable {
-    private val handler = Handler(Looper.getMainLooper())
-    private var last = stamp()
-    private val observer = object : FileObserver(file.parentFile!!, MODIFY or CLOSE_WRITE or MOVED_TO or CREATE) {
-        override fun onEvent(event: Int, path: String?) {
-            if (path == file.name) handler.post(::settle)
-        }
-    }
-
-    init {
-        observer.startWatching()
-    }
-
-    private fun stamp() = file.lastModified() to file.length()
-
-    /** Waits until the size stays the same: big exports take several writes. */
-    private fun settle() {
-        val seen = stamp()
-        if (!file.exists() || seen == last) return
-        handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({
-            if (stamp() != seen) return@postDelayed settle()
-            last = seen
-            changed()
-        }, SETTLE_MS)
-    }
-
-    override fun close() {
-        observer.stopWatching()
-        handler.removeCallbacksAndMessages(null)
-    }
-
-    private companion object {
-        const val SETTLE_MS = 250L
     }
 }

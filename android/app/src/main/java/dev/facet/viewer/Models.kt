@@ -2,7 +2,7 @@ package dev.facet.viewer
 
 import java.io.File
 
-/** Same list as in electron/main.cjs, src/store.ts, src/ui/app.tsx and the manifest. */
+/** Same list as FORMATS in crates/library/src/lib.rs, packaging/facet.nsi and the manifest. */
 val EXTENSIONS = setOf("stl", "obj", "glb", "gltf", "ply", "3mf", "fbx", "dae", "off", "3ds", "amf", "wrl")
 
 fun isModel(name: String) = name.substringAfterLast('.', "").lowercase() in EXTENSIONS

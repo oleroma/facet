@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Builds Facet's Windows installer and Android APK, or only the one the branch changed (parts), and prints "build-file: <path> <version>" for
-# each, as the pipeline expects. Builds only on Windows: the installer needs Windows tools.
+# each, as the pipeline expects. In CI, "exe" or "apk" says which one this machine builds.
+# The Windows app builds only on Windows: it needs Microsoft's linker.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 # The version is 0.1.<build number>. agent-build pc and fallback.yml set BUILD_NUMBER; cache.yml sets
 # 0, for a build that only fills the caches.
 n="${BUILD_NUMBER:?Set by agent-build pc and fallback.yml from .agents/build-number}"
 version="0.1.$n"
-[ "${OS:-}" = Windows_NT ] || { echo "Facet's installer builds only on Windows." >&2; exit 1; }
+source .agents/hooks/tools/rust.sh
 
 # The APK's signing key, kept outside the repo: CI passes it from the repo's secrets; on the PC it
 # comes from ~/.android-keys/facet.env. Without it the APK couldn't update the installed app, so stop.
@@ -20,37 +21,22 @@ if [ "$n" != 0 ]; then
     { echo "No signing key: put it in ~/.android-keys/facet.jks and facet.env (see android/app/build.gradle.kts)." >&2; exit 1; }
 fi
 
-parts="$(bash .agents/python parts)"
+parts="${1:-$(bash .agents/python parts)}"
 has() { grep -qx "$1" <<<"$parts"; }
 
-bash scripts/ensure-deps.sh
+mkdir -p build/release
 rm -f build/release/Facet-* build/release/facet-*
-# Both apps show the page this makes, so it comes first; then they build side by side.
-npm run build
-mkdir -p build/logs build/release
-android=""
-if has apk; then
-  (cd android && ./gradlew assembleDebug) >build/logs/android.log 2>&1 &
-  android=$!
-fi
-installer_failed=0
+# One after the other: both are Cargo builds, which use all processors by themselves.
 if has exe; then
-  npx electron-builder --win --x64 -c.extraMetadata.version="$version" || installer_failed=1
-fi
-android_failed=0
-if [ -n "$android" ]; then
-  wait "$android" || android_failed=1
-  cat build/logs/android.log
-fi
-[ "$installer_failed" = 0 ] || { echo "The installer build failed; see electron-builder's lines above." >&2; exit 1; }
-[ "$android_failed" = 0 ] || { echo "The Android build failed." >&2; exit 1; }
-
-if has exe; then
+  [ "${OS:-}" = Windows_NT ] || { echo "Facet's installer builds only on Windows." >&2; exit 1; }
+  FACET_VERSION="$version" cargo build --release --locked --package facet --bin facet
   setup="build/release/Facet-Setup-$version.exe"
+  bash packaging/installer.sh build/target/release/facet.exe "$version" "$setup"
   [ -f "$setup" ] || { echo "The build made no $setup." >&2; exit 1; }
   echo "build-file: $setup $version"
 fi
 if has apk; then
+  (cd android && ./gradlew assembleDebug)
   apk="build/release/facet-$version.apk"
   cp build/android/app/outputs/apk/debug/app-debug.apk "$apk"
   echo "build-file: $apk $version"

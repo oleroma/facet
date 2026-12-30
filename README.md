@@ -12,7 +12,7 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 - Drag the edge of a side panel to resize it, or double-click the edge to reset it.
 - Pick a version in the history to compare it with the current file, "What this commit changed" to see one commit, or "Compare with" for any other file. Dropping a file with Ctrl held compares it too.
 - Seven ways to compare: Changes, Heatmap, Overlay, Swipe, Side by side, Morph and Blink.
-- On Android, also open or share a model to Facet from another app. A copy handed over by another app has no history; opening the file with Facet's own Open button has.
+- On Android, also open or share a model to Facet from another app; it replaces the open one, because Facet has one window there. A copy handed over by another app has no history; opening the file with Facet's own Open button has.
 - On a Windows precision touchpad: two fingers move the view and pinch to zoom, both at the same time. Lift one of them to turn the view with the other, and put it back to go on moving. Two fingers also turn it while Shift is held.
 - On a touch screen: one finger turns, two fingers move and zoom, a tap while comparing shows the distance there, and Back closes what is open.
 
@@ -28,7 +28,7 @@ The panel then has four lists:
 
 A cloned repository has the same lists.
 
-Public files need no sign-in. For private repositories, for history and for builds, make a [token](https://github.com/settings/personal-access-tokens) that may read contents, pull requests and actions of the repositories you choose, or on Windows use the sign-in git already has. Facet only reads from GitHub. The token is kept encrypted on the device, never reaches the page, and is not sent to the servers that hold the downloads.
+Public files need no sign-in. For private repositories, for history and for builds, make a [token](https://github.com/settings/personal-access-tokens) that may read contents, pull requests and actions of the repositories you choose, or on Windows use the sign-in git already has. Facet only reads from GitHub. The token is kept encrypted on the device, and is not sent to the servers that hold the downloads.
 
 | Key | Does | Key | Does |
 | --- | --- | --- | --- |
@@ -47,7 +47,7 @@ Every version in the history has a small picture of what it changed. Facet draws
 
 ## Settings
 
-They are in the View panel (V) and are kept between sessions, except those that belong to one file, such as the cut and the limit below which differences are ignored.
+They are in the settings panel (V) and are kept between sessions, except those that belong to one file, such as the cut and the limit below which differences are ignored.
 
 - **Look:** Clean (the default: fastest, shows only changes, and smooths the picture once the view is still) or Detailed (shadows, corner shading, markers), antialiasing, refining when still, resolution.
 - **Light:** environment, brightness, direction, exposure, corner shading, shadows, tone.
@@ -59,44 +59,34 @@ They are in the View panel (V) and are kept between sessions, except those that 
 
 ## Building
 
-Needs Node.js 22 or newer, and for the Android app JDK 17 and the Android SDK (platform 36).
+Facet is written in Rust with [Rune](https://github.com/anomalyco/rune), which draws the interface on the graphics card; there is no web engine in it. Rune is not released yet, so `Cargo.toml` names one commit of it.
+
+Needs [rustup](https://rustup.rs), which gets the right Rust by itself, and git. On Windows also Microsoft's C++ build tools; for the Android app JDK 17 and the Android SDK (platform 36 and the NDK that `android/app/build.gradle.kts` names).
 
 | Command | Does |
 | --- | --- |
-| `npm install` | Installs the packages |
-| `npm start` | Builds the page and runs the app |
-| `npm test` | Runs the mesh, diff, parser, preview, touch, touchpad, tree, zip, download, GitHub and git tests |
-| `npm run typecheck` | Checks the types |
-| `npm run dist` | Makes the installer in `build/release/` (on Linux this needs `wine`) |
-| `npm run build`, then `./gradlew assembleDebug` in `android/` | Makes the APK in `build/android/app/outputs/apk/debug/` |
-| `./gradlew testDebugUnitTest` in `android/` | Runs the Android app's tests |
-| `node scripts/sample-repo.mjs build/sample` | Writes a sample repository to try the app on |
+| `cargo run --release` | Builds and runs the app |
+| `cargo test --workspace` | Runs the engine, view, git, GitHub, zip and app tests |
+| `cargo clippy --workspace --all-targets` | Checks the code |
+| `bash packaging/installer.sh build/target/release/facet.exe 0.1.0 build/release/Facet-Setup-0.1.0.exe` | Makes the installer (on Linux this needs `nsis`) |
+| `./gradlew assembleDebug` in `android/` | Makes the APK in `build/android/app/outputs/apk/debug/` |
+| `./gradlew testDebugUnitTest` in `android/` | Runs the Android app's own tests |
+| `cargo run --example sample -- build/sample` | Writes a sample repository to try the app on |
 
 Everything built goes in `build/`, which git ignores. The shared pipeline builds the same way with the hooks in `.agents/hooks/`, and numbers its versions `0.1.<build number>`. The installer isn't code signed, so Windows may warn about it. The APK is signed with the key in `~/.android-keys/facet.env`, or in CI with the one in the repository's secrets; without one, a build made by hand gets Android's debug key.
+
+A debug build can draw a picture of itself without a window, also on a computer without a graphics card: `FACET_OPEN=<model> facet --snap picture.png --settle`. `FACET_USER_DATA` points Facet at another settings folder.
 
 ## Map of the code
 
 | Path | What is there |
 | --- | --- |
-| `electron/main.cjs` | Main process: windows, tray, file access, what the page may read |
-| `electron/git.cjs` | Git: history of a file across renames, old versions, the models of a repository, LFS, watching the file |
-| `electron/github.cjs` | GitHub on Windows: keeps the token and sends the page's requests |
-| `electron/downloads.cjs`, `electron/fetch-once.cjs` | Files of releases and builds: downloads them once, keeps the latest 2 GB (1 GB on the phone) and reads parts of them |
-| `electron/touchpad.cjs` | Reads the fingers on a precision touchpad from Windows |
-| `electron/preload.cjs`, `src/host.ts` | The bridge between the page and the main process |
-| `src/host-android.ts` | The same bridge on Android |
-| `android/app/src/main/java/dev/facet/viewer/` | The Android app around the page: `MainActivity.kt` (the web view, opening and sharing), `Bridge.kt` (what the page may call), `Storage.kt` (files), `GitHistory.kt` and `Lfs.kt` (history), `GitHub.kt` (the token and requests), `Downloads.kt` (files of releases and builds) |
-| `src/github.ts` | GitHub addresses, repositories, history, versions, pull requests, releases and builds; the list of file formats |
-| `src/zip.ts`, `src/archive.ts` | Reads zips piece by piece; the models in them, on disk or on GitHub |
-| `src/files.ts` | Sends each file call to the disk, GitHub or a zip, by its address |
-| `src/shelf.ts` | The repositories that were opened, the last one first |
-| `src/tree.ts` | Turns a list of models into folders, searches it, and finds the open model in a zip |
-| `src/store.ts` | App state and actions: opening, comparing, saved settings |
-| `src/thumbs.ts` | The previews of versions: the cache, the queue, and a whole repository in advance |
-| `src/engine/` | `parse.ts` (STL, OBJ) and `load.ts` (every format), `prepare.ts` (the first steps with any model), `mesh.ts` (topology, normals, outline edges), `diff.ts` (the diff itself), `pool.ts` (calls to the worker), `shapes.ts` (shapes for the tests) |
-| `src/workers/` | Off the main thread: `worker.ts` (loading and diffing), `thumbs.ts` (several of these compare versions for the previews), `painter.ts` (draws the previews) |
-| `src/view/` | `viewer.ts` (the main picture), `painter.ts` (the previews), `parts.ts` (the materials, surfaces and lines of both), `shaders.ts`, `controls.ts` (camera), `pad.ts` (touchpad gestures) |
-| `src/ui/` | Interface: `app.tsx` (panels and keys), `tree.tsx` (the panel on the left), `models.tsx` (its rows), `bundles.tsx` (its pull requests, releases and builds), `match.tsx` (asks which model in a zip is meant), `grip.tsx` (dragging the edges of the panels), `github.tsx` (signing in and choosing repositories), `overlay.tsx` (labels over the picture), `bits.tsx` (small controls), `style.css` |
-| `packaging/` | Icons and the installer script, used by `electron-builder.yml` |
-| `scripts/` | The sample repository, and package installation for the hooks |
-| `test/` | Tests of the page and the Windows app; the Android app's are in `android/app/src/test/` |
+| `crates/engine/` | Models, without any drawing: `load/` and `parse.rs` (every format), `mesh.rs` (topology, normals, outline edges), `diff.rs` (the diff itself), `rigid.rs` (parts that only moved), `scene.rs` (textures and materials), `bvh.rs` (what is under the pointer), `model.rs` (all of it for one model), `shapes.rs` (shapes for the tests) |
+| `crates/library/` | Where models come from: `git.rs` (history across renames, old versions, LFS), `github.rs`, `archive.rs` (zips), `downloads.rs` (keeps the latest files of releases and builds), `tree.rs` (folders and search), `shelf.rs` (repositories that were opened), `cache.rs` (the previews on disk), `watch.rs` (the open file changing). `lib.rs` sends each call to the disk, GitHub or a zip by its address, and has the list of formats |
+| `crates/view/` | The picture: `camera.rs` (turning, moving, zooming), `pad.rs` (touchpad gestures), `look.rs` (every setting of the picture), `viewer.rs` (what is shown), `painter.rs` (the previews), `gpu/` (drawing it) |
+| `crates/app/src/` | The app: `state.rs` (everything it knows), `open.rs`, `compare.rs`, `github.rs` and `thumbs.rs` (what it does), `prefs.rs` (saved settings), `keys.rs`, `gfx.rs` (puts the picture in the window) |
+| `crates/app/src/ui/` | Interface: `mod.rs` (the window), `title.rs`, `stage.rs` (gestures and labels over the picture), `corner.rs` (numbers), `compare.rs` (the bar for comparing), `tree.rs`, `bundles.rs` and `github.rs` (the panel on the left), `matching.rs` (asks which model in a zip is meant), `history.rs`, `settings.rs`, `bits.rs` (small controls) |
+| `crates/app/src/desktop.rs`, `touchpad.rs` | Computers only: the tray, staying ready in the background, dialogs, and the fingers on a precision touchpad |
+| `crates/app/src/android.rs` | Android only: calls `Host.kt` for what needs Android's own libraries |
+| `android/app/src/main/java/dev/facet/viewer/` | `MainActivity.kt` (the window, opening and sharing), `Host.kt` (what Rust may call), `Storage.kt` (files), `GitHistory.kt` and `Lfs.kt` (history), `TokenStore.kt` (the GitHub sign-in) |
+| `packaging/` | Icons, the manifest and the installer script |
