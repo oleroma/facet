@@ -12,6 +12,7 @@
 
 use crate::bvh::{Bvh, on_face};
 use crate::mesh::*;
+use crate::model::Model;
 use crate::rigid::{Rigid, find_rigid};
 use crate::vec::*;
 use std::collections::HashMap;
@@ -1224,7 +1225,17 @@ pub fn regions(r: &Diff, tol: f64) -> Vec<Region> {
     for (new, i, c) in triangles {
         let at = *places.entry(join.find(c)).or_insert(out.len());
         if at == out.len() {
-            out.push(Region { center: [0.; 3], peak: [0.; 3], min: [f64::INFINITY; 3], max: [f64::NEG_INFINITY; 3], radius: 0., max_dev: 0., area_out: 0., area_in: 0., kind: Change::Reshaped });
+            out.push(Region {
+                center: [0.; 3],
+                peak: [0.; 3],
+                min: [f64::INFINITY; 3],
+                max: [f64::NEG_INFINITY; 3],
+                radius: 0.,
+                max_dev: 0.,
+                area_out: 0.,
+                area_in: 0.,
+                kind: Change::Reshaped,
+            });
         }
         let g = &mut out[at];
         let mesh = if new { &r.b.mesh } else { &r.a.mesh };
@@ -1261,4 +1272,14 @@ pub fn regions(r: &Diff, tol: f64) -> Vec<Region> {
     out.sort_by(|a, b| b.max_dev.total_cmp(&a.max_dev).then((b.area_in + b.area_out).total_cmp(&(a.area_in + a.area_out))));
     out.truncate(MOST_REGIONS);
     out
+}
+
+/// Compares two versions of a model. `noise` also counts what may come from the triangles of a new export alone.
+pub fn compare(old: &Model, new: &Model, noise: bool, budget: usize) -> Diff {
+    /// Distances below this share of the model are rounding.
+    const ROUNDING: f64 = 1e-5;
+    fn input(m: &Model) -> Input<'_> {
+        Input { t: &m.topo, nrm: &m.normals, tree: Some(m.tree()) }
+    }
+    diff(input(old), input(new), &Options { tol: new.topo.diag * ROUNDING, budget, clean: !noise })
 }

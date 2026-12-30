@@ -125,7 +125,8 @@ impl<'a, 'i: 'a> Reader<'a, 'i, '_> {
                     let bound = self.bindings(c);
                     let Some(skin) = self.target(c, "url", &["controller"]).and_then(|t| child(t, "skin").or(child(t, "morph"))) else { continue };
                     // A morph stands on its base shape, and a skin may stand on a morph.
-                    let base = self.target(skin, "source", &["geometry", "controller"]).map(|s| child(s, "morph").and_then(|m| self.target(m, "source", &["geometry"])).unwrap_or(s));
+                    let base =
+                        self.target(skin, "source", &["geometry", "controller"]).map(|s| child(s, "morph").and_then(|m| self.target(m, "source", &["geometry"])).unwrap_or(s));
                     let Some(g) = base else { continue };
                     if skin.tag_name().name() == "skin" {
                         let skeletons: Vec<Node> = children(c, "skeleton").filter_map(|s| self.named(text_trim(s), &["node"])).collect();
@@ -142,11 +143,8 @@ impl<'a, 'i: 'a> Reader<'a, 'i, '_> {
 
     /// Materials by the symbol that a mesh knows them by.
     fn bindings(&mut self, n: Node<'a, 'i>) -> HashMap<&'a str, usize> {
-        let uses: Vec<_> = n
-            .descendants()
-            .filter(|b| b.tag_name().name() == "instance_material")
-            .filter_map(|b| Some((attr(b, "symbol")?, self.target(b, "target", &["material"])?)))
-            .collect();
+        let uses: Vec<_> =
+            n.descendants().filter(|b| b.tag_name().name() == "instance_material").filter_map(|b| Some((attr(b, "symbol")?, self.target(b, "target", &["material"])?))).collect();
         uses.into_iter().map(|(symbol, m)| (symbol, self.material(m))).collect()
     }
 
@@ -167,7 +165,10 @@ impl<'a, 'i: 'a> Reader<'a, 'i, '_> {
         let Some(t) = ["phong", "blinn", "lambert", "constant"].iter().find_map(|k| find(e, k)) else { return Material::default() };
         let color = |k: &str| {
             let v: Vec<f32> = numbers(text(child(child(t, k)?, "color")?));
-            (v.len() >= 3).then(|| { let [r, g, b, _] = from_srgb([v[0], v[1], v[2]]); [r, g, b, v.get(3).copied().unwrap_or(1.)] })
+            (v.len() >= 3).then(|| {
+                let [r, g, b, _] = from_srgb([v[0], v[1], v[2]]);
+                [r, g, b, v.get(3).copied().unwrap_or(1.)]
+            })
         };
         let float = |k: &str| text_trim(child(child(t, k)?, "float")?).parse::<f32>().ok();
         let map = |k: &str| {
@@ -209,11 +210,8 @@ impl<'a, 'i: 'a> Reader<'a, 'i, '_> {
             .iter()
             .enumerate()
             .map(|(i, name)| {
-                let bone = skeletons
-                    .iter()
-                    .flat_map(|s| s.descendants())
-                    .find(|n| attr(*n, "sid") == Some(name) || attr(*n, "id") == Some(name))
-                    .or_else(|| self.named(name, &["node"]));
+                let bone =
+                    skeletons.iter().flat_map(|s| s.descendants()).find(|n| attr(*n, "sid") == Some(name) || attr(*n, "id") == Some(name)).or_else(|| self.named(name, &["node"]));
                 let world = bone.map_or(IDENTITY, |b| b.ancestors().filter(|n| n.tag_name().name() == "node").fold(IDENTITY, |m, n| mul(&own_matrix(n), &m)));
                 mul(&mul(&world, &rows(inverse.row(i))), &shape)
             })

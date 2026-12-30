@@ -17,7 +17,13 @@ pub fn triangles(pos: &[f32], v: &[u32]) -> Vec<[usize; 3]> {
     }
     // Seen along its largest direction, keeping the way it is wound.
     let [x, y, z] = up.map(f64::abs);
-    let i = if x >= y && x >= z { 0 } else if y >= z { 1 } else { 2 };
+    let i = if x >= y && x >= z {
+        0
+    } else if y >= z {
+        1
+    } else {
+        2
+    };
     let (a, b) = if up[i] > 0. { ((i + 1) % 3, (i + 2) % 3) } else { ((i + 2) % 3, (i + 1) % 3) };
     let flat: Vec<[f64; 2]> = (0..n).map(|k| [p(k)[a], p(k)[b]]).collect();
     ears(&flat)

@@ -203,14 +203,13 @@ fn draws_the_rim_of_a_hole_as_strong_as_the_hole_changed_there() {
         }))
     };
     let d = run(&ring(5., 0., 0.), &ring(6., 0.6, 0.5));
-    let mut rim: Vec<(f32, f32)> = d
-        .b
-        .edges
-        .chunks_exact(6)
-        .zip(&d.b.edge_val)
-        .filter(|(e, v)| **v >= 0. && e[2] == 5. && e[5] == 5. && e[0].hypot(e[1]) < 8.)
-        .map(|(e, v)| ((e[0] + e[3]) / 2., *v))
-        .collect();
+    let mut rim: Vec<(f32, f32)> =
+        d.b.edges
+            .chunks_exact(6)
+            .zip(&d.b.edge_val)
+            .filter(|(e, v)| **v >= 0. && e[2] == 5. && e[5] == 5. && e[0].hypot(e[1]) < 8.)
+            .map(|(e, v)| ((e[0] + e[3]) / 2., *v))
+            .collect();
     rim.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert_eq!(rim.len(), N);
     // 0.5 on one side, 1.5 on the other.
@@ -227,14 +226,25 @@ mod outline_of_a_hole {
         (0..24).flat_map(|i| if i == 0 { vec![0., 0.002, 0.004] } else { vec![i as f64 * TAU / 24.] }).map(|a: f64| [3. * a.cos(), 3. * a.sin()]).collect()
     }
     fn outer() -> Vec<Q> {
-        rim().iter().map(|p| { let k = 10. / p[0].abs().max(p[1].abs()); [p[0] * k, p[1] * k] }).collect()
+        rim()
+            .iter()
+            .map(|p| {
+                let k = 10. / p[0].abs().max(p[1].abs());
+                [p[0] * k, p[1] * k]
+            })
+            .collect()
     }
     fn on(p: Q, z: f64) -> P {
         [p[0], p[1], z]
     }
     fn quads(f: impl Fn(usize, usize) -> [P; 4]) -> Vec<P> {
         let n = rim().len();
-        (0..n).flat_map(|i| { let [a, b, c, d] = f(i, (i + 1) % n); [a, b, c, a, c, d] }).collect()
+        (0..n)
+            .flat_map(|i| {
+                let [a, b, c, d] = f(i, (i + 1) % n);
+                [a, b, c, a, c, d]
+            })
+            .collect()
     }
     fn walls() -> Vec<P> {
         let o = outer();

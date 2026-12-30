@@ -71,7 +71,14 @@ pub fn read(ext: &str, b: &[u8], files: &Files) -> Res<Build> {
     let plain = out.material(Material { color: WHITE, roughness: 1., ..Material::default() });
     let mut r = Reader { json, buffers, unpacked: HashMap::new(), files, out, plain, materials: vec![] };
     r.unpack()?;
-    r.materials = list(&r.json["materials"]).to_vec().iter().map(|m| { let m = r.material(m); r.out.material(m) }).collect();
+    r.materials = list(&r.json["materials"])
+        .to_vec()
+        .iter()
+        .map(|m| {
+            let m = r.material(m);
+            r.out.material(m)
+        })
+        .collect();
     let nodes = list(&r.json["nodes"]).to_vec();
     let mut worlds: Vec<Option<M4>> = vec![None; nodes.len()];
     let scene = &r.json["scenes"][int(&r.json, "scene").unwrap_or(0)]["nodes"];
@@ -205,8 +212,13 @@ impl Reader<'_> {
             let Some(p) = ["EXT_meshopt_compression", "KHR_meshopt_compression"].iter().map(|k| &x[*k]).find(|p| p.is_object()) else { continue };
             let (stride, count) = (int(p, "byteStride").unwrap_or(0), int(p, "count").unwrap_or(0));
             let from = int(p, "byteOffset").unwrap_or(0);
-            let b = self.buffers.get(int(p, "buffer").unwrap_or(0)).and_then(|b| b.get(from..from.checked_add(int(p, "byteLength").unwrap_or(0))?)).ok_or_else(|| damaged("packed data is missing"))?;
-            let data = meshopt_unpack(b, stride, count, p["mode"].as_str().unwrap_or(""), p["filter"].as_str().unwrap_or("NONE")).ok_or_else(|| damaged("packed data cannot be read"))?;
+            let b = self
+                .buffers
+                .get(int(p, "buffer").unwrap_or(0))
+                .and_then(|b| b.get(from..from.checked_add(int(p, "byteLength").unwrap_or(0))?))
+                .ok_or_else(|| damaged("packed data is missing"))?;
+            let data =
+                meshopt_unpack(b, stride, count, p["mode"].as_str().unwrap_or(""), p["filter"].as_str().unwrap_or("NONE")).ok_or_else(|| damaged("packed data cannot be read"))?;
             self.unpacked.insert(i, data);
         }
         Ok(())
@@ -248,9 +260,7 @@ impl Reader<'_> {
         };
         let s = &a["sparse"];
         if let Some(m) = int(s, "count") {
-            let read = |p: &Value, n: usize, kind: u64| {
-                numbers(self.view(int(p, "bufferView")?)?, int(p, "byteOffset").unwrap_or(0), n * component_size(kind), n, m, kind)
-            };
+            let read = |p: &Value, n: usize, kind: u64| numbers(self.view(int(p, "bufferView")?)?, int(p, "byteOffset").unwrap_or(0), n * component_size(kind), n, m, kind);
             let at = read(&s["indices"], 1, s["indices"]["componentType"].as_u64().unwrap_or(0)).ok_or_else(missing)?;
             let values = read(&s["values"], n, kind).ok_or_else(missing)?;
             for (at, v) in at.iter().zip(values.chunks_exact(n)).filter(|(at, _)| (**at as usize) < count) {

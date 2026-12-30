@@ -28,13 +28,22 @@ fn zip(list: &[(&str, &str)], how: How) -> Vec<u8> {
         crc.update(raw);
         let (at, name, crc) = (local.len(), name.as_bytes(), crc.sum());
         let (small, big) = (data.len() as u32, raw.len() as u32);
-        local.extend([u32s(&[0x04034b50]), u16s(&[20, how.flags, method, 0, 0]), u32s(&[crc, small, big]), u16s(&[name.len() as u16, 3]), name.to_vec(), b"xyz".to_vec(), data.clone()].concat());
+        local.extend(
+            [u32s(&[0x04034b50]), u16s(&[20, how.flags, method, 0, 0]), u32s(&[crc, small, big]), u16s(&[name.len() as u16, 3]), name.to_vec(), b"xyz".to_vec(), data.clone()]
+                .concat(),
+        );
         let extra = if how.wide { [u16s(&[1, 24]), u64s(&[raw.len(), data.len(), at])].concat() } else { vec![] };
         let sizes = if how.wide { [u32::MAX; 2] } else { [small, big] };
         central.extend(
             [
-                u32s(&[0x02014b50]), u16s(&[20, 20, how.flags, method, 0, 0]), u32s(&[crc]), u32s(&sizes),
-                u16s(&[name.len() as u16, extra.len() as u16, 0, 0, 0]), u32s(&[0, if how.wide { u32::MAX } else { at as u32 }]), name.to_vec(), extra,
+                u32s(&[0x02014b50]),
+                u16s(&[20, 20, how.flags, method, 0, 0]),
+                u32s(&[crc]),
+                u32s(&sizes),
+                u16s(&[name.len() as u16, extra.len() as u16, 0, 0, 0]),
+                u32s(&[0, if how.wide { u32::MAX } else { at as u32 }]),
+                name.to_vec(),
+                extra,
             ]
             .concat(),
         );

@@ -141,10 +141,6 @@ fn mesh(b: &[u8], materials: &[Material], plain: usize) -> Vec<Piece> {
     used.sort();
     used.dedup();
     used.into_iter()
-        .map(|material| Piece {
-            index: (0..faces).filter(|&f| of[f] == material).flat_map(|f| [0, 1, 2].map(|k| all.index[f * 3 + k])).collect(),
-            material,
-            ..all.clone()
-        })
+        .map(|material| Piece { index: (0..faces).filter(|&f| of[f] == material).flat_map(|f| [0, 1, 2].map(|k| all.index[f * 3 + k])).collect(), material, ..all.clone() })
         .collect()
 }

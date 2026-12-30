@@ -106,11 +106,7 @@ fn place(out: &mut Build, shapes: &HashMap<Key, Shape>, key: &Key, m: &M4, depth
 }
 
 fn mesh(object: Node, m: Node, properties: &HashMap<&str, Property>, plain: usize, painted: usize) -> Res<Vec<Piece>> {
-    let points: Vec<V3> = child(m, "vertices")
-        .into_iter()
-        .flat_map(|v| children(v, "vertex"))
-        .map(|v| ["x", "y", "z"].map(|k| number(v, k).unwrap_or(0.)))
-        .collect();
+    let points: Vec<V3> = child(m, "vertices").into_iter().flat_map(|v| children(v, "vertex")).map(|v| ["x", "y", "z"].map(|k| number(v, k).unwrap_or(0.))).collect();
     let mut out = Sorted::default();
     for t in child(m, "triangles").into_iter().flat_map(|t| children(t, "triangle")) {
         let corners = ["v1", "v2", "v3"].map(|k| number::<usize>(t, k).and_then(|i| points.get(i)).copied());

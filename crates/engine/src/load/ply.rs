@@ -129,8 +129,15 @@ fn header(b: &[u8]) -> Res<(Vec<Element>, Values<'_>)> {
 /// What a number of a vertex is, as a place in its row.
 fn place(name: &str) -> Option<usize> {
     const ROW: [&[&str]; ROW_SIZE] = [
-        &["x", "px", "posx"], &["y", "py", "posy"], &["z", "pz", "posz"], &["nx", "normalx"], &["ny", "normaly"], &["nz", "normalz"],
-        &["red", "diffuse_red", "r", "diffuse_r"], &["green", "diffuse_green", "g", "diffuse_g"], &["blue", "diffuse_blue", "b", "diffuse_b"],
+        &["x", "px", "posx"],
+        &["y", "py", "posy"],
+        &["z", "pz", "posz"],
+        &["nx", "normalx"],
+        &["ny", "normaly"],
+        &["nz", "normalz"],
+        &["red", "diffuse_red", "r", "diffuse_r"],
+        &["green", "diffuse_green", "g", "diffuse_g"],
+        &["blue", "diffuse_blue", "b", "diffuse_b"],
     ];
     ROW.iter().position(|names| names.contains(&name))
 }

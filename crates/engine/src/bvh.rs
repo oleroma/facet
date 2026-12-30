@@ -78,7 +78,13 @@ impl Builder<'_> {
             grow(&mut min, &mut max, c, c);
         }
         let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
-        let k = if size[0] >= size[1] && size[0] >= size[2] { 0 } else if size[1] >= size[2] { 1 } else { 2 };
+        let k = if size[0] >= size[1] && size[0] >= size[2] {
+            0
+        } else if size[1] >= size[2] {
+            1
+        } else {
+            2
+        };
         let half = min[k] + size[k] / 2.;
         let mut n = 0;
         for i in 0..faces.len() {
@@ -157,7 +163,13 @@ impl Bvh {
         let to_box = |n: &Node| {
             (0..3).fold(0., |s, k| {
                 let (lo, hi) = (n.min[k] as f64, n.max[k] as f64);
-                let d = if p[k] < lo { lo - p[k] } else if p[k] > hi { p[k] - hi } else { 0. };
+                let d = if p[k] < lo {
+                    lo - p[k]
+                } else if p[k] > hi {
+                    p[k] - hi
+                } else {
+                    0.
+                };
                 s + d * d
             })
         };

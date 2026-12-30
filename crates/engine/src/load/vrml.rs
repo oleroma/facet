@@ -126,8 +126,14 @@ impl Parser {
                 self.named.insert(name, n.clone());
                 Some(n)
             }
-            "USE" => { let name = self.next(); self.named.get(&name).cloned() }
-            "ROUTE" => { self.i += 3; None }
+            "USE" => {
+                let name = self.next();
+                self.named.get(&name).cloned()
+            }
+            "ROUTE" => {
+                self.i += 3;
+                None
+            }
             "PROTO" | "EXTERNPROTO" => {
                 self.i += 1;
                 self.skip();
@@ -225,7 +231,15 @@ fn show(n: &Rc<Node>, m: &M4, files: &Files, out: &mut Build, known: &mut HashMa
             };
             let back = |k: &str| invert(&turn(k)).unwrap_or(IDENTITY);
             let center = n.v3("center", [0.; 3]);
-            let steps = [translation(n.v3("translation", [0.; 3])), translation(center), turn("rotation"), turn("scaleOrientation"), scaling(n.v3("scale", [1.; 3])), back("scaleOrientation"), translation(scale(center, -1.))];
+            let steps = [
+                translation(n.v3("translation", [0.; 3])),
+                translation(center),
+                turn("rotation"),
+                turn("scaleOrientation"),
+                scaling(n.v3("scale", [1.; 3])),
+                back("scaleOrientation"),
+                translation(scale(center, -1.)),
+            ];
             below(n.nodes("children"), &steps.iter().fold(*m, |m, s| mul(&m, s)));
         }
         "Switch" => {
@@ -270,7 +284,10 @@ fn solid(p: Piece, f: fn(f64, f64, f64) -> crate::mesh::Flat, [w, h, d]: V3) -> 
 
 fn tube(mut p: Piece, g: &Node, low: f64, high: f64, lid: &str) -> Piece {
     let h = g.number("height", 2.) / 2.;
-    let at = |i: usize, r: f64, y: f64| { let a = i as f64 * TAU / ROUND as f64; [r * a.sin(), y, r * a.cos()] };
+    let at = |i: usize, r: f64, y: f64| {
+        let a = i as f64 * TAU / ROUND as f64;
+        [r * a.sin(), y, r * a.cos()]
+    };
     let mut face = |t: [V3; 3]| t.into_iter().for_each(|q| p.corner(q));
     for i in 0..ROUND {
         let (a, b, c, d) = (at(i, low, -h), at(i + 1, low, -h), at(i + 1, high, h), at(i, high, h));
@@ -292,7 +309,10 @@ fn tube(mut p: Piece, g: &Node, low: f64, high: f64, lid: &str) -> Piece {
 
 fn material(look: &Node, files: &Files) -> Material {
     let m = look.node("material");
-    let rgb = |k: &str, otherwise: V3| { let [r, g, b, _] = from_srgb(f32s(m.map_or(otherwise, |m| m.v3(k, otherwise)))); [r, g, b] };
+    let rgb = |k: &str, otherwise: V3| {
+        let [r, g, b, _] = from_srgb(f32s(m.map_or(otherwise, |m| m.v3(k, otherwise))));
+        [r, g, b]
+    };
     let [r, g, b] = rgb("diffuseColor", [0.8; 3]);
     let map = look.node("texture").and_then(|t| t.word("url").or(None).map(str::to_string)).and_then(|u| files.image(&u)).map(Map::new);
     Material { color: [r, g, b, 1.], emissive: rgb("emissiveColor", [0.; 3]), roughness: 1. - m.map_or(0.2, |m| m.number("shininess", 0.2)) as f32, ..Material::default() }
@@ -365,9 +385,15 @@ fn grid(g: &Node, mut p: Piece) -> Piece {
 
 /// A cross section drawn along a line.
 fn extrusion(g: &Node, mut p: Piece) -> Piece {
-    let pairs = |k: &str, none: &[[f64; 2]]| { let l: Vec<[f64; 2]> = g.numbers(k).chunks_exact(2).map(|c| [c[0], c[1]]).collect(); if l.is_empty() { none.to_vec() } else { l } };
+    let pairs = |k: &str, none: &[[f64; 2]]| {
+        let l: Vec<[f64; 2]> = g.numbers(k).chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+        if l.is_empty() { none.to_vec() } else { l }
+    };
     let section = pairs("crossSection", &[[1., 1.], [1., -1.], [-1., -1.], [-1., 1.], [1., 1.]]);
-    let spine: Vec<V3> = { let l: Vec<V3> = g.numbers("spine").chunks_exact(3).map(xml::v3).collect(); if l.is_empty() { vec![[0.; 3], [0., 1., 0.]] } else { l } };
+    let spine: Vec<V3> = {
+        let l: Vec<V3> = g.numbers("spine").chunks_exact(3).map(xml::v3).collect();
+        if l.is_empty() { vec![[0.; 3], [0., 1., 0.]] } else { l }
+    };
     let sizes = pairs("scale", &[[1.; 2]]);
     let turns: Vec<[f64; 4]> = g.numbers("orientation").chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
     let n = spine.len();

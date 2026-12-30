@@ -102,7 +102,9 @@ fn reads_amf_in_its_unit() {
     let p = |x, y, z| format!("<vertex><coordinates><x>{x}</x><y>{y}</y><z>{z}</z></coordinates></vertex>");
     let b = format!(
         "<amf unit=\"inch\"><object id=\"1\"><mesh><vertices>{}{}{}</vertices><volume><triangle><v1>0</v1><v2>1</v2><v3>2</v3></triangle></volume></mesh></object></amf>",
-        p(0, 0, 0), p(1, 0, 0), p(0, 1, 0)
+        p(0, 0, 0),
+        p(1, 0, 0),
+        p(0, 1, 0)
     );
     assert!((read("a.amf", b.as_bytes()).stats.max[0] - 25.4).abs() < 1e-4);
 }

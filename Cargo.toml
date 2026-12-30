@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/library"]
+members = ["crates/engine", "crates/library", "crates/view"]
 
 [workspace.lints.clippy]
 chunks_exact_to_as_chunks = "allow"
@@ -24,3 +24,8 @@ debug = false
 opt-level = 3
 debug = false
 strip = true
+
+# Rune is not released yet, so both name the same commit of it.
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "a8adf10fc24ec0cec4586598bafffa6cbf0d5dd6" }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "a8adf10fc24ec0cec4586598bafffa6cbf0d5dd6" }

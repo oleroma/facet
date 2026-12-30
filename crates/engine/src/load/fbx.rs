@@ -14,7 +14,9 @@ pub fn read(b: &[u8], files: &Files) -> Res<Build> {
     for node in scene.nodes.as_ref().iter().filter(|n| n.visible) {
         let Some(mesh) = &node.mesh else { continue };
         let m = if mesh.skinned_is_local { matrix(&node.geometry_to_world) } else { IDENTITY };
-        for piece in pieces(mesh, |slot| node.materials.as_ref().get(slot).or(mesh.materials.as_ref().get(slot)).and_then(|m| known.get(&m.element.element_id)).copied().unwrap_or(plain)) {
+        for piece in
+            pieces(mesh, |slot| node.materials.as_ref().get(slot).or(mesh.materials.as_ref().get(slot)).and_then(|m| known.get(&m.element.element_id)).copied().unwrap_or(plain))
+        {
             out.add(&piece, &m);
         }
     }

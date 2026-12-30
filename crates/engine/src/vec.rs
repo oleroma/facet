@@ -71,11 +71,7 @@ pub fn mul(a: &M4, b: &M4) -> M4 {
 /// Moves a point.
 #[inline(always)]
 pub fn apply(m: &M4, p: V3) -> V3 {
-    [
-        m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
-        m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
-        m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
-    ]
+    [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]]
 }
 /// Turns a direction, leaving out the shift.
 #[inline(always)]
@@ -111,10 +107,22 @@ pub fn rotation(q: [f64; 4]) -> M4 {
     }
     let [x, y, z, w] = q.map(|v| v / l);
     [
-        1. - 2. * (y * y + z * z), 2. * (x * y + w * z), 2. * (x * z - w * y), 0.,
-        2. * (x * y - w * z), 1. - 2. * (x * x + z * z), 2. * (y * z + w * x), 0.,
-        2. * (x * z + w * y), 2. * (y * z - w * x), 1. - 2. * (x * x + y * y), 0.,
-        0., 0., 0., 1.,
+        1. - 2. * (y * y + z * z),
+        2. * (x * y + w * z),
+        2. * (x * z - w * y),
+        0.,
+        2. * (x * y - w * z),
+        1. - 2. * (x * x + z * z),
+        2. * (y * z + w * x),
+        0.,
+        2. * (x * z + w * y),
+        2. * (y * z - w * x),
+        1. - 2. * (x * x + y * y),
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
     ]
 }
 /// A turn around an axis, in radians.

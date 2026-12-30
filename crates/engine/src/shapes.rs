@@ -14,7 +14,8 @@ pub fn soup_of(points: impl IntoIterator<Item = [f64; 3]>) -> Flat {
 fn sheet(nu: usize, nv: usize, at: impl Fn(usize, usize) -> [f64; 3]) -> Flat {
     let pos = (0..=nv).flat_map(|v| (0..=nu).map(move |u| (u, v))).flat_map(|(u, v)| at(u, v)).map(|x| x as f32).collect();
     let id = |u: usize, v: usize| (v * (nu + 1) + u) as u32;
-    let index = (0..nv).flat_map(|v| (0..nu).map(move |u| (u, v))).flat_map(|(u, v)| [id(u + 1, v), id(u, v), id(u + 1, v + 1), id(u, v), id(u, v + 1), id(u + 1, v + 1)]).collect();
+    let index =
+        (0..nv).flat_map(|v| (0..nu).map(move |u| (u, v))).flat_map(|(u, v)| [id(u + 1, v), id(u, v), id(u + 1, v + 1), id(u, v), id(u, v + 1), id(u + 1, v + 1)]).collect();
     Flat { pos, index, nrm: None }
 }
 
@@ -31,10 +32,15 @@ pub fn ball(r: f64, around: usize, down: usize) -> Flat {
         [-ring * a.cos(), r * b.cos(), ring * a.sin()]
     });
     // At the poles one of each two triangles has no area.
-    let tri: Vec<[u32; 3]> = f.index.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).filter(|t| {
-        let p = |i: u32| &f.pos[i as usize * 3..i as usize * 3 + 3];
-        p(t[0]) != p(t[1]) && p(t[1]) != p(t[2]) && p(t[2]) != p(t[0])
-    }).collect();
+    let tri: Vec<[u32; 3]> = f
+        .index
+        .chunks_exact(3)
+        .map(|t| [t[0], t[1], t[2]])
+        .filter(|t| {
+            let p = |i: u32| &f.pos[i as usize * 3..i as usize * 3 + 3];
+            p(t[0]) != p(t[1]) && p(t[1]) != p(t[2]) && p(t[2]) != p(t[0])
+        })
+        .collect();
     f.index = tri.into_flattened();
     f
 }
@@ -70,7 +76,17 @@ pub struct Hole {
 /// A plate with round holes, from z = 0 up to `d`, its walls cut into `steps`.
 pub fn plate(w: f64, h: f64, d: f64, holes: &[Hole], steps: usize) -> Flat {
     let outer = vec![[-w / 2., -h / 2.], [w / 2., -h / 2.], [w / 2., h / 2.], [-w / 2., h / 2.]];
-    let rims: Vec<Vec<[f64; 2]>> = holes.iter().map(|o| (0..o.n).map(|i| { let a = -(i as f64) / o.n as f64 * TAU; [o.x + o.r * a.cos(), o.y + o.r * a.sin()] }).collect()).collect();
+    let rims: Vec<Vec<[f64; 2]>> = holes
+        .iter()
+        .map(|o| {
+            (0..o.n)
+                .map(|i| {
+                    let a = -(i as f64) / o.n as f64 * TAU;
+                    [o.x + o.r * a.cos(), o.y + o.r * a.sin()]
+                })
+                .collect()
+        })
+        .collect();
     let outline = bridged(&outer, &rims);
     let mut points = Vec::new();
     for t in ears(&outline) {

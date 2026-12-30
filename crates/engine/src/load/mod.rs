@@ -14,8 +14,8 @@ mod xml;
 use crate::mesh::Flat;
 use crate::parse::{self, Res};
 use crate::scene::*;
-use std::collections::HashMap;
 use crate::zip;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// Reads a file that sits next to the model: textures, .bin buffers, .mtl libraries.

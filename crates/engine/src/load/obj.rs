@@ -48,8 +48,18 @@ fn materials(text: &str, files: &Files) -> Vec<Material> {
         };
         let texture = || files.image(file_name(value)).map(Map::new);
         match key {
-            "Kd" => m.color = { let [r, g, b, _] = from_srgb(rgb()); [r, g, b, m.color[3]] },
-            "Ke" => m.emissive = { let [r, g, b, _] = from_srgb(rgb()); [r, g, b] },
+            "Kd" => {
+                m.color = {
+                    let [r, g, b, _] = from_srgb(rgb());
+                    [r, g, b, m.color[3]]
+                }
+            }
+            "Ke" => {
+                m.emissive = {
+                    let [r, g, b, _] = from_srgb(rgb());
+                    [r, g, b]
+                }
+            }
             "Ns" => m.roughness = (2. / (first.max(0.) + 2.)).sqrt(),
             "Pr" => m.roughness = first,
             "Pm" => m.metalness = first,
@@ -61,7 +71,12 @@ fn materials(text: &str, files: &Files) -> Vec<Material> {
         }
     }
     // A texture stands instead of the colour, also when the colour comes after it.
-    out.into_iter().map(|m| { let map = m.map.clone(); m.textured(map) }).collect()
+    out.into_iter()
+        .map(|m| {
+            let map = m.map.clone();
+            m.textured(map)
+        })
+        .collect()
 }
 
 /// Drops options such as "-bm 1.0" in front of the file name.

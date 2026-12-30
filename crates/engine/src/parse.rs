@@ -322,7 +322,10 @@ pub fn obj(b: &[u8]) -> Res<Obj> {
     if !colors.is_empty() {
         colors.resize(n_v, WHITE);
     }
-    let nrm = corners.iter().any(|k| k.n.is_some()).then(|| corners.iter().flat_map(|k| k.n.and_then(|n| vn.get(n * 3..n * 3 + 3)).map_or([0.; 3], |n| [n[0], n[1], n[2]])).collect::<Vec<f32>>());
+    let nrm = corners
+        .iter()
+        .any(|k| k.n.is_some())
+        .then(|| corners.iter().flat_map(|k| k.n.and_then(|n| vn.get(n * 3..n * 3 + 3)).map_or([0.; 3], |n| [n[0], n[1], n[2]])).collect::<Vec<f32>>());
     let uv = corners.iter().any(|k| k.t.is_some()).then(|| corners.iter().map(|k| k.t.and_then(|t| vt.get(t)).copied().unwrap_or_default()).collect::<Vec<_>>());
     let color = (!colors.is_empty()).then(|| corners.iter().map(|k| colors[k.v as usize]).collect::<Vec<_>>());
     let flat = if nrm.is_none() && uv.is_none() && color.is_none() {
@@ -364,7 +367,12 @@ pub fn off(b: &[u8]) -> Res<Flat> {
     for l in &lines[lines.len().saturating_sub(n_f)..] {
         let nums: Vec<f64> = l.split_whitespace().map(|w| w.parse().unwrap_or(-1.)).collect();
         let count = nums[0].max(0.) as usize;
-        let v: Vec<u32> = nums.iter().skip(1).take(count).map(|&x| if x >= 0. && x < n_v as f64 { Ok(x as u32) } else { Err("This OFF file refers to vertices it does not contain".to_string()) }).collect::<Res<_>>()?;
+        let v: Vec<u32> = nums
+            .iter()
+            .skip(1)
+            .take(count)
+            .map(|&x| if x >= 0. && x < n_v as f64 { Ok(x as u32) } else { Err("This OFF file refers to vertices it does not contain".to_string()) })
+            .collect::<Res<_>>()?;
         index.extend(triangles(&pos, &v).into_iter().flatten().map(|k| v[k]));
     }
     Ok(Flat { pos, index, nrm: None })
