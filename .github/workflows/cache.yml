@@ -1,9 +1,8 @@
 name: Main cache
 
-# Keeps main's npm, Electron and Gradle downloads cached, so the fallback build (fallback.yml) on a new branch starts
+# Keeps main's Cargo and Gradle downloads and compiled packages cached, so the fallback build (fallback.yml) on a new branch starts
 # from it: GitHub lets a branch read only its own caches and main's. Runs after each push to
-# main, with the same tools and caches as fallback.yml (.agents/hooks/tools). It builds the installer only when package-lock.json
-# changed, because electron-builder downloads its tools while building, and the Android app every time. It runs no tests or checks, sets no
+# main, with the same tools and caches as fallback.yml (.agents/hooks/tools). It runs no tests or checks, sets no
 # status, publishes nothing, and nothing waits for it.
 # The one exception: agent-build ci waits up to 30 minutes for a running one. Every job has a timeout-minutes.
 on:
@@ -22,20 +21,17 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - id: tools
-        uses: ./.agents/hooks/tools
-      - if: ${{ steps.tools.outputs.node-cache-hit != 'true' }}
-        env:
+      - uses: ./.agents/hooks/tools
+      - env:
           BUILD_NUMBER: 0 # only fills the caches, so it claims no number
         run: bash .agents/hooks/build
-      # What the quick-test and build hooks compile, without running the tests.
+      # What the quick-test hook compiles, without running the tests.
       - run: |
-          bash scripts/ensure-deps.sh
-          npm run build
-          cd android && ./gradlew assembleDebug compileDebugUnitTestKotlin
+          cargo test --workspace --locked --no-run
+          cd android && ./gradlew compileDebugUnitTestKotlin

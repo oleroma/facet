@@ -136,7 +136,7 @@ impl State {
             image::ImageEncoder::write_image(encoder, &rgba, w, h, image::ExtendedColorType::Rgba8).map(|()| png)
         };
         self.work("picture", pack, move |s, r, tx| match r {
-            Ok(png) => platform::save_picture(name, png, tx),
+            Ok(png) => platform::save_picture(s, name, png, tx),
             Err(e) => s.complain(format!("The picture could not be saved: {e}")),
         });
     }

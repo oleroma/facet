@@ -1,5 +1,6 @@
 # Everything made by building or testing
 /build/
+# From before Facet moved to Rust; old checkouts still have it
 node_modules/
 *.log
 # Gradle's own notes, when it is run without this repository's settings

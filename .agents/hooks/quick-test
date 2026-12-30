@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Quick tests, run by every branch build (PC and fallback) before building: the mesh, diff, parser,
-# touch, GitHub and git tests, and the Android app's own. They open no window and need no phone.
+# Quick tests, run by every branch build (PC and fallback) before building: the engine, view, library and app tests, and the Android app's
+# own. They open no window and need no phone.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-bash scripts/ensure-deps.sh
-npm test
+source .agents/hooks/tools/rust.sh
+cargo test --workspace --locked
 # The Android app's own tests, only when the branch changed that app (parts).
 parts="$(bash .agents/python parts)"
 grep -qx apk <<<"$parts" || exit 0

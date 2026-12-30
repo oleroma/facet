@@ -41,7 +41,7 @@ impl Source {
             return Err(too_large.into());
         }
         let sibling = |rel: &str| lib.blob_sibling(root, &r.hash, &r.path, rel).ok();
-        Model::read(name_of(&r.path), &data, &Files::new(&sibling, true), None).map_err(Into::into)
+        Model::read(name_of(&r.path), &data, &Files::new(&sibling, true), None)
     }
 }
 

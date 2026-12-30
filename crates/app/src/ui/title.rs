@@ -9,8 +9,8 @@ use crate::theme::*;
 use facet_library::{archive, github, tree::name_of};
 use rune::{Cx, El, Tx, col, el, icon, row, text};
 
-pub fn pick_file(_: &mut State, tx: &mut Tx) {
-    crate::platform::pick(tx, |s, path, _| s.open(&path));
+pub fn pick_file(s: &mut State, tx: &mut Tx) {
+    crate::platform::pick(s, tx, |s, path, _| s.open(&path));
 }
 
 pub fn title(s: &State, k: &Kit, cx: &Cx<State>) -> El {

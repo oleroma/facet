@@ -2,7 +2,6 @@ package dev.facet.viewer
 
 import android.content.ContentProvider
 import android.content.ContentValues
-import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -13,7 +12,7 @@ import java.io.FileNotFoundException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-/** Lends other apps the open model and the copied picture. They can read only the files offered here. */
+/** Lends other apps the open model. They can read only the files offered here. */
 class ShareProvider : ContentProvider() {
     override fun onCreate() = true
 
@@ -23,8 +22,7 @@ class ShareProvider : ContentProvider() {
     }
 
     override fun getType(uri: Uri): String {
-        val name = uri.lastPathSegment.orEmpty()
-        return if (name.endsWith(".png")) "image/png" else modelType(name)
+        return modelType(uri.lastPathSegment.orEmpty())
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?): Cursor {
@@ -36,8 +34,7 @@ class ShareProvider : ContentProvider() {
 
     private fun fileOf(uri: Uri): File {
         val key = uri.pathSegments.firstOrNull() ?: throw FileNotFoundException()
-        val file = if (key == PICTURE) pictureFile(context!!) else offered[key]
-        return file?.takeIf { it.isFile } ?: throw FileNotFoundException("No longer offered")
+        return offered[key]?.takeIf { it.isFile } ?: throw FileNotFoundException("No longer offered")
     }
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -45,16 +42,11 @@ class ShareProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = 0
 
     companion object {
-        private const val PICTURE = "picture"
         private val offered = ConcurrentHashMap<String, File>()
 
         private fun address(key: String, name: String): Uri =
             Uri.Builder().scheme("content").authority("dev.facet.viewer.share").appendPath(key).appendPath(name).build()
 
         fun offer(file: File): Uri = address(UUID.randomUUID().toString().also { offered[it] = file }, file.name)
-
-        /** The last copied picture. It is kept, so the clipboard still works after Facet has closed. */
-        fun pictureFile(context: Context) = File(context.filesDir, "copied.png")
-        fun picture(): Uri = address(PICTURE, "Facet.png")
     }
 }

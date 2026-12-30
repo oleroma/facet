@@ -85,7 +85,6 @@ pub struct Found {
 
 pub struct Busy {
     pub text: String,
-    pub since: u64,
 }
 
 pub struct Toast {

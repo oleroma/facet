@@ -1,11 +1,12 @@
 # The files of each app: exe is the Windows installer, apk is the Android app.
 # "<files> <app> ...": the first line that matches a changed file counts, "*" also matches "/" and "-" is no app.
 # Pipeline files and docs count for no app; a branch that changed no app builds all of them.
-# Both show the page in src/, so a change to it builds both.
-android/*             apk
-electron/*            exe
-packaging/*           exe
-electron-builder.yml  exe
-src/view/pad.ts       exe
-test/touchpad.test.ts exe
+# Both are made of the crates, so a change to those builds both.
+android/*                  apk
+crates/app/src/android.rs  apk
+packaging/*                exe
+crates/app/build.rs        exe
+crates/app/src/main.rs     exe
+crates/app/src/desktop.rs  exe
+crates/app/src/touchpad.rs exe
 *  exe apk

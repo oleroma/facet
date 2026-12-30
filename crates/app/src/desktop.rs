@@ -8,9 +8,9 @@ use facet_library::downloads::Downloads;
 use facet_library::git::GitProgram;
 use facet_library::github::{GitHub, Tokens};
 use facet_library::web::Internet;
-use facet_library::{Library, Res, is_model, is_zip};
+use facet_library::{FORMATS, Library, Res, is_model, is_zip};
 use rune::credentials::Credentials;
-use rune::{App, Titlebar, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, WindowPlacement};
+use rune::{App, FileDialogOptions, Titlebar, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, WindowPlacement};
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -85,17 +85,22 @@ pub fn git_token() -> Option<String> {
 }
 pub fn ask_file_access() {}
 
-pub fn pick(tx: &mut Tx, then: impl FnOnce(&mut State, String, &mut Tx) + 'static) {
-    tx.open_file(super::platform::models_dialog(), move |s: &mut State, r, tx| match r {
+/// Asks for models, and zips of them.
+fn models_dialog() -> FileDialogOptions {
+    let endings: Vec<&str> = FORMATS.iter().copied().chain(["zip"]).collect();
+    FileDialogOptions::new().filter("3D models and zips", &endings)
+}
+pub fn pick(_: &State, tx: &mut Tx, then: impl FnOnce(&mut State, String, &mut Tx) + Send + 'static) {
+    tx.open_file(models_dialog(), move |s: &mut State, r, tx| match r {
         Ok(Some(path)) => then(s, path.to_string_lossy().into_owned(), tx),
         Ok(None) => {}
         Err(e) => s.complain(format!("The dialog could not be opened: {e}")),
     });
 }
-pub fn save_picture(name: String, png: Vec<u8>, tx: &mut Tx) {
+pub fn save_picture(_: &State, name: String, png: Vec<u8>, tx: &mut Tx) {
     let home = std::env::home_dir().unwrap_or_default();
     let pictures = Some(home.join("Pictures")).filter(|p| p.is_dir()).unwrap_or(home);
-    let options = rune::FileDialogOptions { directory: Some(pictures), file_name: Some(name), ..Default::default() }.filter("PNG image", &["png"]);
+    let options = FileDialogOptions { directory: Some(pictures), file_name: Some(name), ..Default::default() }.filter("PNG image", &["png"]);
     tx.save_file(options, move |s: &mut State, r, _| match r {
         Ok(Some(path)) => s.work(
             "save",

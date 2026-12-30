@@ -16,26 +16,47 @@ fn letter(e: &KeyEvent, tx: &Tx) -> Option<char> {
     Some(c.to_ascii_lowercase())
 }
 
+/// What lies on top of the picture, and closes first.
+enum Top {
+    Link,
+    Choice,
+    Branches,
+    Repositories,
+    Measure,
+    Panel(Panel),
+    Compare,
+}
+
 impl State {
-    /// What Escape and Android's Back close next, if anything.
-    pub fn close_top(&mut self) -> bool {
+    fn top(&self) -> Option<Top> {
         let (small, shown) = (self.small(), self.shown());
-        if self.hub.linking {
-            self.hub.linking = false;
-        } else if self.choosing.is_some() {
-            self.choosing = None;
-        } else if self.hub.branching {
-            self.hub.branching = false;
-        } else if small && shown.tree {
-            if self.hub.browsing && self.tree.is_some() { self.hub.browsing = false } else { self.toggle(Panel::Tree) }
-        } else if self.measuring {
-            self.measure();
-        } else if small && shown.view {
-            self.toggle(Panel::View);
-        } else if self.compare.is_some() {
-            self.stop_compare();
-        } else {
-            return false;
+        [
+            (self.hub.linking, Top::Link),
+            (self.choosing.is_some(), Top::Choice),
+            (self.hub.branching, Top::Branches),
+            (small && shown.tree && self.hub.browsing && self.tree.is_some(), Top::Repositories),
+            (small && shown.tree, Top::Panel(Panel::Tree)),
+            (self.measuring, Top::Measure),
+            (small && shown.view, Top::Panel(Panel::View)),
+            (self.compare.is_some(), Top::Compare),
+        ]
+        .into_iter()
+        .find_map(|(open, top)| open.then_some(top))
+    }
+    pub fn can_close(&self) -> bool {
+        self.top().is_some()
+    }
+    /// What Escape and Android's Back do. Says whether there was anything to close.
+    pub fn close_top(&mut self) -> bool {
+        match self.top() {
+            None => return false,
+            Some(Top::Link) => self.hub.linking = false,
+            Some(Top::Choice) => self.choosing = None,
+            Some(Top::Branches) => self.hub.branching = false,
+            Some(Top::Repositories) => self.hub.browsing = false,
+            Some(Top::Measure) => self.measure(),
+            Some(Top::Panel(p)) => self.toggle(p),
+            Some(Top::Compare) => self.stop_compare(),
         }
         true
     }

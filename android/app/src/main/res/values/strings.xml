@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Facet</string>
-    <string name="old_webview">Facet needs a newer Android System WebView. Update it in the Play Store, then open Facet again.</string>
-    <string name="page_died">The model needed more memory than Android allows, so Facet closed it.</string>
 </resources>

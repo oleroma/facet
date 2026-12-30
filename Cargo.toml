@@ -25,7 +25,8 @@ opt-level = 3
 debug = false
 strip = true
 
-# Rune is not released yet, so both name the same commit of it.
+# Rune is not released yet, so all name the same commit of it.
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "a8adf10fc24ec0cec4586598bafffa6cbf0d5dd6" }
 rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "a8adf10fc24ec0cec4586598bafffa6cbf0d5dd6" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "a8adf10fc24ec0cec4586598bafffa6cbf0d5dd6", default-features = false, features = ["win-resources"] }

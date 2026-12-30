@@ -17,13 +17,14 @@ use crate::place::Panel;
 use crate::platform::PHONE;
 use crate::state::{Capture, State};
 use crate::theme::*;
+#[cfg(not(target_os = "android"))]
 pub use bits::browse;
 use bits::{Kit, More, NOTHING};
 pub use compare::MODES as COMPARE_KEYS;
 use facet_view::Shade;
 use facet_view::camera::{HOME_AZ, HOME_EL};
 use facet_view::look::Section;
-use rune::{Color, Cursor, Cx, El, HelpLook, Icon, LoopSpec, Phase, Side, Tx, canvas, col, el, icon, row, text};
+use rune::{BackGestureEvent, Color, Cursor, Cx, El, HelpLook, Icon, LoopSpec, Phase, Side, Tx, canvas, col, el, icon, row, text};
 use std::f32::consts::{FRAC_PI_2, PI};
 pub use title::pick_file;
 pub use tree::{Rows, model_key};
@@ -88,6 +89,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         all = all
             .child(el().pin(Some(0.), Some(y), Some(0.), Some(0.)).fill(Color::BLACK.alpha(0.6)).label("Close").on_press(|s: &mut State| s.toggle(Panel::Tree)))
             .child(tree::panel(s, &k).pin(Some(left), Some(y), None, Some(bottom)).w((w - LEFT).min(WIDEST)));
+    }
+    // Android closes Facet unless it hears that Back has something to do here.
+    if PHONE && s.can_close() {
+        all = all.on_back_gesture(|s: &mut State, e, _| if e == BackGestureEvent::Committed { s.close_top() } else { true });
     }
     all.children(matching::sheet(s, &k)).children(github::link_window(s, &k)).on_drop_hover_within(|s: &mut State, on, _| s.dropping = on).on_drop_files(
         |s: &mut State, files, tx| {

@@ -35,7 +35,7 @@ impl State {
         let my = self.ticket;
         self.waiting.clear();
         self.asked = Some(address.into());
-        self.busy = Some(Busy { text: format!("Opening {name}"), since: my });
+        self.busy = Some(Busy { text: format!("Opening {name}") });
 
         let (lib, line, path) = (self.lib.clone(), self.line.clone(), address.to_string());
         let read = move || {
@@ -145,8 +145,8 @@ impl State {
                     })
                 })
             });
-            crate::platform::remember(&path);
         }
+        crate::platform::remember(&path);
         // Pointing at the model needs this, and it takes a moment for a big one.
         self.work("tree", move || drop(model.tree()), |_, _, _| {});
         for f in std::mem::take(&mut self.waiting) {

@@ -27,7 +27,7 @@ pub fn panel(s: &State, k: &Kit) -> El {
                 .help("Compare with a file on disk")
                 .disabled(off)
                 .opacity(if off { 0.4 } else { 1. })
-                .on_press(|_: &mut State, tx: &mut Tx| crate::platform::pick(tx, |s, path, _| s.compare_with(&path))),
+                .on_press(|s: &mut State, tx: &mut Tx| crate::platform::pick(s, tx, |s, path, _| s.compare_with(&path))),
         );
     let inside = if changes { regions(s, k) } else { versions(s, k) };
     let list = col().key(if changes { "changes" } else { "versions" }).w_full().grow(1.).min_h(0.).scroll(Default::default()).child(col().w_full().padding(10.).children(inside));

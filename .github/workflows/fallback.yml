@@ -28,5 +28,5 @@ jobs:
     with:
       checks: ${{ inputs.checks }}
       runner: windows-latest
-      timeout: 30
+      timeout: 60
     secrets: inherit

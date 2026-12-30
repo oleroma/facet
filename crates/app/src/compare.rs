@@ -102,7 +102,7 @@ impl State {
         let waits = self.ticket;
         self.later(PATIENCE, move |s| {
             if s.still(my) && s.compare.is_some() && s.busy.is_none() && s.ticket == waits {
-                s.busy = Some(Busy { text: "Comparing".into(), since: my });
+                s.busy = Some(Busy { text: "Comparing".into() });
             }
         });
         let (lib, models, now, noise) = (self.lib.clone(), self.models.clone(), self.compare_ticket.clone(), self.look().mesh_noise);
