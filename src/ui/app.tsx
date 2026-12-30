@@ -535,7 +535,7 @@ function ViewPanel() {
           {st.model.value && <Seg label="Up axis" value={st.model.value.up} items={[['y', 'Y'], ['z', 'Z']]} on={(v) => { const m = st.model.value!; m.up = v; st.model.value = { ...m }; st.viewer.b!.model.up = v; const o = st.oldModel.value, d = st.diff.value; st.viewer.setModel(st.model.value, false); if (o && d) { o.up = v; st.viewer.setDiff(o, d) } }} />}
         </section>
         {!host.phone && <section><h3>Trackpad</h3>
-          <p class="about">Two fingers move the view and pinch to zoom. Hold a key to turn it instead.</p>
+          <p class="about">Two fingers move the view and pinch to zoom. Lift one of them, or hold a key, to turn it instead.</p>
           <Checks label="Turn while holding" value={s.turnKeys} items={[['shift', 'Shift'], ['ctrl', 'Ctrl'], ['alt', 'Alt']]} on={(v) => set({ turnKeys: v })} />
           <Slider label="Speed" value={s.padSpeed} min={0.25} max={4} log reset={1} show={(v) => `${v.toFixed(2)}×`} on={(v) => set({ padSpeed: v })} />
         </section>}

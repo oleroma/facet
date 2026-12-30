@@ -13,7 +13,7 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 - Pick a version in the history to compare it with the current file, "What this commit changed" to see one commit, or "Compare with" for any other file. Dropping a file with Ctrl held compares it too.
 - Seven ways to compare: Changes, Heatmap, Overlay, Swipe, Side by side, Morph and Blink.
 - On Android, also open or share a model to Facet from another app. A copy handed over by another app has no history; opening the file with Facet's own Open button has.
-- On a Windows precision touchpad: two fingers move the view and pinch to zoom, both at the same time, and turn it while Shift is held.
+- On a Windows precision touchpad: two fingers move the view and pinch to zoom, both at the same time. Lift one of them to turn the view with the other, and put it back to go on moving. Two fingers also turn it while Shift is held.
 - On a touch screen: one finger turns, two fingers move and zoom, a tap while comparing shows the distance there, and Back closes what is open.
 
 ### GitHub

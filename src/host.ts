@@ -66,7 +66,7 @@ export interface Host {
   showing(name: string): Promise<void>
   /** Only on Android. */
   phone?: Phone
-  /** The fingers on the touchpad while there are two or more, and the modifier keys held. Only on Windows. */
+  /** The fingers on the touchpad, from when there are two until the last one leaves, and the modifier keys held. Only on Windows. */
   onTouchpad?(cb: (fingers: PadFinger[], keys: string[]) => void): () => void
   onFile(cb: (file: string | null) => void): () => void
   onChanged(cb: (file: string) => void): () => void
