@@ -4,11 +4,13 @@ mod blit;
 mod kit;
 mod model;
 mod room;
+mod shaders;
 mod stage;
 mod uniform;
 
 pub use blit::{Blit, Spot};
 pub use kit::{Kit, most_samples};
+pub use shaders::{keep_shaders, save_shaders};
 pub use stage::{Picture, SAVED_SAMPLES, Shot, Stage};
 
 use rune_gpu as wgpu;

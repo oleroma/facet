@@ -111,7 +111,7 @@ fn view(t: &wgpu::Texture, mips: std::ops::Range<u32>) -> wgpu::TextureView {
 }
 
 impl RoomKit {
-    pub fn new(device: &wgpu::Device, _: &wgpu::Queue, smooth: &wgpu::Sampler, cache: Option<&wgpu::PipelineCache>) -> Self {
+    pub fn new(device: &wgpu::Device, smooth: &wgpu::Sampler, cache: Option<&wgpu::PipelineCache>) -> Self {
         let own = layout(device, "room", &[uniform::<RoomU>(true), uniform::<StepU>(true)]);
         let sharp_layout = layout(device, "room picture", &[texture(true, Cube), wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)]);
         let shader = shader(device, "room", &[include_str!("../shader/room.wgsl")]);

@@ -167,6 +167,9 @@ Section
   ${EndIf}
   ; Tells Windows that the programs for files have changed.
   System::Call 'shell32::SHChangeNotify(i 0x8000000, i 0, p 0, p 0)'
+  ; Makes the shaders now, so the first start is as fast as the others. It opens no window.
+  nsExec::Exec /TIMEOUT=60000 '"$INSTDIR\Facet.exe" --prepare'
+  Pop $0
   ${IfNot} ${Silent}
     Exec '"$INSTDIR\Facet.exe"'
   ${EndIf}

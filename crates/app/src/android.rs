@@ -304,7 +304,7 @@ fn start() {
         s.start();
         s
     });
-    crate::hooks(app, &line).on_open_url(heard).run();
+    crate::hooks(app, &line, Default::default()).on_open_url(heard).run();
 }
 
 rune::android_main!(start);

@@ -1,6 +1,7 @@
 //! Everything the window knows, and how work in the background reports to it.
 
 use crate::github::Hub;
+use crate::launch::Launch;
 use crate::place::Panel;
 use crate::prefs::{Keeper, Panels, Prefs};
 use crate::thumbs::Thumbs;
@@ -159,6 +160,7 @@ pub struct State {
     /// The size of the window, in points.
     pub room: Cell<(f32, f32)>,
 
+    pub launch: Launch,
     pub viewer: Viewer,
     began: Instant,
     /// When the picture was last tapped.
@@ -253,6 +255,7 @@ impl State {
             prefs,
             folder,
             room: Cell::new(if crate::platform::PHONE { (400., 800.) } else { crate::SIZE }),
+            launch: Launch::default(),
             viewer,
             began: Instant::now(),
             tapped: 0.,

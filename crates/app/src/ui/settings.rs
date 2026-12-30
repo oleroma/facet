@@ -225,7 +225,8 @@ fn app(s: &State, k: &Kit) -> El {
             platform::keep_warm(v);
         }));
     }
-    e.child(row().w_full().pt(10.).child(k.soft(format!("Facet {}", crate::VERSION))))
+    e = e.child(row().w_full().pt(10.).child(k.soft(format!("Facet {}", crate::VERSION))));
+    e.children(s.launch.told().map(|t| k.soft(t)))
 }
 
 #[cfg(test)]

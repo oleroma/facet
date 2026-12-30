@@ -145,7 +145,7 @@ const fn buffer(stride: u64, step_mode: wgpu::VertexStepMode, attributes: &[wgpu
 }
 
 impl Kit {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, samples: u32, cache: Option<&wgpu::PipelineCache>) -> Kit {
+    pub fn new(device: &wgpu::Device, samples: u32, cache: Option<&wgpu::PipelineCache>) -> Kit {
         use wgpu::TextureViewDimension::{Cube, D2};
         use wgpu::VertexFormat::{Float32, Float32x2, Float32x3, Float32x4, Snorm16x4};
         use wgpu::VertexStepMode::{Instance, Vertex};
@@ -223,47 +223,69 @@ impl Kit {
             ..Default::default()
         };
         let smooth = device.create_sampler(&linear);
-        Kit {
-            samples,
-            body: solid("body", &layouts, "vs_body", "fs_body", &body_buffers),
-            changed: solid("changed", &layouts, "vs_changed", "fs_changed", &changed_buffers),
-            rich: solid("materials", &rich_layouts, "vs_rich", "fs_rich", &rich_buffers),
-            body_shadow: shadow("vs_body_shadow", &body_buffers[..1]),
-            changed_shadow: shadow("vs_changed_shadow", &changed_buffers),
-            grid: floor("vs_grid", "fs_grid"),
-            ground: floor("vs_ground", "fs_ground"),
-            outline: lines("vs_outline", "fs_outline", &[buffer(24, Instance, &ends)], strongest),
-            edges: lines("vs_changed", "fs_changed", &[buffer(24, Instance, &ends), buffer(24, Instance, &ends_to), buffer(4, Instance, &value4)], strongest),
-            travel: lines("vs_travel", "fs_travel", &place_buffers[..3], strongest),
-            points: lines("vs_point", "fs_point", &place_buffers, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            resolve: Recipe {
-                label: "resolve",
-                layouts: &[&resolve_layout],
-                shader: &resolve,
-                vs: "vs",
-                fs: Some(("fs", DEPTH_COPY, None)),
-                buffers: &[],
-                depth: None,
-                samples: 1,
-                strip: false,
+        let resolve = || {
+            let fs = Some(("fs", DEPTH_COPY, None));
+            Recipe { label: "resolve", layouts: &[&resolve_layout], shader: &resolve, vs: "vs", fs, buffers: &[], depth: None, samples: 1, strip: false }.make(device, cache)
+        };
+
+        let outline_buffers = [buffer(24, Instance, &ends)];
+        let edge_buffers = [buffer(24, Instance, &ends), buffer(24, Instance, &ends_to), buffer(4, Instance, &value4)];
+
+        // The first picture waits for all of these, so they are made at the same time.
+        std::thread::scope(|s| {
+            let body = s.spawn(|| solid("body", &layouts, "vs_body", "fs_body", &body_buffers));
+            let changed = s.spawn(|| solid("changed", &layouts, "vs_changed", "fs_changed", &changed_buffers));
+            let rich = s.spawn(|| solid("materials", &rich_layouts, "vs_rich", "fs_rich", &rich_buffers));
+            let shadows = s.spawn(|| (shadow("vs_body_shadow", &body_buffers[..1]), shadow("vs_changed_shadow", &changed_buffers)));
+            let floors = s.spawn(|| (floor("vs_grid", "fs_grid"), floor("vs_ground", "fs_ground")));
+            let outline = s.spawn(|| lines("vs_outline", "fs_outline", &outline_buffers, strongest));
+            let edges = s.spawn(|| lines("vs_changed", "fs_changed", &edge_buffers, strongest));
+            let markers = s.spawn(|| {
+                let points = lines("vs_point", "fs_point", &place_buffers, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+                (lines("vs_travel", "fs_travel", &place_buffers[..3], strongest), points)
+            });
+            let corners = s.spawn(|| step("fs_corners", CORNERS));
+            let averages = s.spawn(|| (step("fs_average", COLOR), step("fs_average", EXACT)));
+            let screen = s.spawn(|| (step("fs_screen", SCREEN), resolve()));
+            let room = super::room::RoomKit::new(device, &smooth, cache);
+
+            const MADE: &str = "the shaders are right";
+            let (body_shadow, changed_shadow) = shadows.join().expect(MADE);
+            let (grid, ground) = floors.join().expect(MADE);
+            let (travel, points) = markers.join().expect(MADE);
+            let (average, average_exact) = averages.join().expect(MADE);
+            let (screen, resolve) = screen.join().expect(MADE);
+            Kit {
+                samples,
+                body: body.join().expect(MADE),
+                changed: changed.join().expect(MADE),
+                rich: rich.join().expect(MADE),
+                body_shadow,
+                changed_shadow,
+                grid,
+                ground,
+                outline: outline.join().expect(MADE),
+                edges: edges.join().expect(MADE),
+                travel,
+                points,
+                resolve,
+                corners: corners.join().expect(MADE),
+                average,
+                average_exact,
+                screen,
+                compare: device.create_sampler(&wgpu::SamplerDescriptor { compare: Some(wgpu::CompareFunction::LessEqual), ..linear.clone() }),
+                room,
+                smooth: smooth.clone(),
+                blit_shader,
+                frame_layout: frame_layout.clone(),
+                draw_layout: draw_layout.clone(),
+                rich_layout: rich_layout.clone(),
+                line_layout: line_layout.clone(),
+                finish_layout: finish_layout.clone(),
+                resolve_layout: resolve_layout.clone(),
+                blit_layout,
             }
-            .make(device, cache),
-            corners: step("fs_corners", CORNERS),
-            average: step("fs_average", COLOR),
-            average_exact: step("fs_average", EXACT),
-            screen: step("fs_screen", SCREEN),
-            compare: device.create_sampler(&wgpu::SamplerDescriptor { compare: Some(wgpu::CompareFunction::LessEqual), ..linear.clone() }),
-            room: super::room::RoomKit::new(device, queue, &smooth, cache),
-            smooth,
-            blit_shader,
-            frame_layout,
-            draw_layout,
-            rich_layout,
-            line_layout,
-            finish_layout,
-            resolve_layout,
-            blit_layout,
-        }
+        })
     }
 
     /// Puts a picture into a pass of the window, whose format only the window knows.

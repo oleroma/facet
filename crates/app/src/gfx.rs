@@ -1,18 +1,17 @@
 //! Draws the 3D view into its place in the window.
 
+use crate::launch::{Built, Early, make};
 use crate::state::{Capture, Line, State};
 use crate::thumbs::Shop;
 use facet_view::gpu::{Blit, Kit, SAVED_SAMPLES, Shot, Spot, Stage, most_samples, read_pixels};
 use rune::compose::{Compositor, DeviceKey, Frame, GpuHandle};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The mark of the part of the window that shows the model.
 pub const SLOT: u32 = 1;
 /// A saved picture has this many times the pixels of the window along each side.
 const SAVED_SCALE: f32 = 2.;
 const LARGEST: f32 = 8192.;
-
-type Built = Arc<Mutex<Option<Arc<Kit>>>>;
 
 /// Everything that lives on one graphics card.
 struct Studio {
@@ -22,6 +21,7 @@ struct Studio {
 
 pub struct Gfx {
     line: Line,
+    early: Early,
     /// Who makes the previews, known from the first frame on.
     shop: Option<Arc<Shop>>,
     /// What the last kit was made for: the card and the samples of a pixel.
@@ -32,14 +32,16 @@ pub struct Gfx {
     running: bool,
     told: (u32, u32),
     captured: u64,
+    /// Whether the first picture of a model was drawn.
+    seen: bool,
 }
 
 impl Gfx {
-    pub fn new(line: Line) -> Self {
-        Gfx { line, shop: None, made_for: None, built: Arc::default(), studio: None, running: false, told: (0, 0), captured: 0 }
+    pub fn new(line: Line, early: Early) -> Self {
+        Gfx { line, early, shop: None, made_for: None, built: Arc::default(), studio: None, running: false, told: (0, 0), captured: 0, seen: false }
     }
 
-    /// Has the shaders for this card and this antialiasing made, on a thread of their own because it takes a moment.
+    /// Has the shaders for this card and this antialiasing made, unless that began before there was a window.
     fn build(&mut self, f: &Frame<'_, State>) {
         let shop = self.shop.insert(f.rt.state.thumbs.shop.clone()).clone();
         let key = f.device_key();
@@ -54,18 +56,16 @@ impl Gfx {
         self.made_for = Some((key, samples));
         // A new place, so a thread that still works for another card leaves its kit where nobody looks.
         self.built = Arc::default();
+        if let Some(built) = self.early.take(f.device, samples) {
+            self.built = built;
+            return;
+        }
         match f.gpu_handle() {
             Some(gpu) if !rune::is_headless() => {
-                let (built, line, shop, cache) = (self.built.clone(), self.line.clone(), shop, f.pipeline_cache());
-                let make = move || {
-                    let Some(kit) = gpu.with(|device, queue| Arc::new(Kit::new(device, queue, samples, cache.as_ref()))) else { return };
-                    *built.lock().unwrap() = Some(kit.clone());
-                    line.tell(|_, _| {});
-                    shop.open(Some((gpu, kit)));
-                };
-                std::thread::Builder::new().name("shaders".into()).spawn(make).expect("a thread can start");
+                let cache = f.pipeline_cache();
+                make(self.built.clone(), &self.line, move || gpu.with(|device, _| Kit::new(device, samples, cache.as_ref())));
             }
-            _ => *self.built.lock().unwrap() = Some(Arc::new(Kit::new(f.device, f.queue, samples, None))),
+            _ => *self.built.lock().unwrap() = Some(Arc::new(Kit::new(f.device, samples, None))),
         }
     }
 
@@ -98,7 +98,11 @@ impl Gfx {
 impl Compositor<State> for Gfx {
     fn render(&mut self, f: &mut Frame<'_, State>) {
         self.build(f);
-        if let Some(kit) = self.built.lock().unwrap().take() {
+        let built = self.built.lock().unwrap().take();
+        if let Some(kit) = built {
+            if let (Some(shop), Some(gpu), false) = (&self.shop, f.gpu_handle(), rune::is_headless()) {
+                shop.open(Some((gpu, kit.clone())));
+            }
             self.studio = Some(Studio { stage: Stage::new(f.device, kit), blit: Blit::new(f.device) });
         }
         let rect = f.effect_slot(SLOT).map(|s| (s.rect, s.scale));
@@ -112,6 +116,11 @@ impl Compositor<State> for Gfx {
         self.running = studio.stage.busy() || f.rt.state.viewer.camera.moving() || f.rt.state.playing.is_some();
         if let Some(picture) = studio.stage.picture() {
             studio.blit.show(f.device, &studio.stage.kit, picture);
+            if !self.seen && f.rt.state.viewer.now().is_some() {
+                self.seen = true;
+                let age = f.rt.state.launch.age().filter(|_| f.rt.state.launch.with_model);
+                self.line.tell(move |s, _| s.launch.model = age);
+            }
         }
         // Every fourth is often enough for the little pie that shows the progress.
         let told = (shown.samples, shown.of);
