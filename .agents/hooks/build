@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Facet's Windows installer and Android APK, and prints "build-file: <path> <version>" for
+# Builds Facet's Windows installer and Android APK, or only the one the branch changed (parts), and prints "build-file: <path> <version>" for
 # each, as the pipeline expects. Builds only on Windows: the installer needs Windows tools.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -20,24 +20,38 @@ if [ "$n" != 0 ]; then
     { echo "No signing key: put it in ~/.android-keys/facet.jks and facet.env (see android/app/build.gradle.kts)." >&2; exit 1; }
 fi
 
+parts="$(bash .agents/python parts)"
+has() { grep -qx "$1" <<<"$parts"; }
+
 bash scripts/ensure-deps.sh
 rm -f build/release/Facet-* build/release/facet-*
 # Both apps show the page this makes, so it comes first; then they build side by side.
 npm run build
 mkdir -p build/logs build/release
-(cd android && ./gradlew assembleDebug) >build/logs/android.log 2>&1 &
-android=$!
+android=""
+if has apk; then
+  (cd android && ./gradlew assembleDebug) >build/logs/android.log 2>&1 &
+  android=$!
+fi
 installer_failed=0
-npx electron-builder --win --x64 -c.extraMetadata.version="$version" || installer_failed=1
+if has exe; then
+  npx electron-builder --win --x64 -c.extraMetadata.version="$version" || installer_failed=1
+fi
 android_failed=0
-wait "$android" || android_failed=1
-cat build/logs/android.log
+if [ -n "$android" ]; then
+  wait "$android" || android_failed=1
+  cat build/logs/android.log
+fi
 [ "$installer_failed" = 0 ] || { echo "The installer build failed; see electron-builder's lines above." >&2; exit 1; }
 [ "$android_failed" = 0 ] || { echo "The Android build failed." >&2; exit 1; }
 
-setup="build/release/Facet-Setup-$version.exe"
-[ -f "$setup" ] || { echo "The build made no $setup." >&2; exit 1; }
-apk="build/release/facet-$version.apk"
-cp build/android/app/outputs/apk/debug/app-debug.apk "$apk"
-echo "build-file: $setup $version"
-echo "build-file: $apk $version"
+if has exe; then
+  setup="build/release/Facet-Setup-$version.exe"
+  [ -f "$setup" ] || { echo "The build made no $setup." >&2; exit 1; }
+  echo "build-file: $setup $version"
+fi
+if has apk; then
+  apk="build/release/facet-$version.apk"
+  cp build/android/app/outputs/apk/debug/app-debug.apk "$apk"
+  echo "build-file: $apk $version"
+fi

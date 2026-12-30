@@ -1,6 +1,7 @@
 // Models that live on GitHub and were never copied here. A model has an address, github://owner/name/ref/path,
 // which works wherever the app takes a file path. The rules for its history are those of electron/git.cjs.
-import { host, type History, type Repo, type RepoChanges, type RepoModels, type Revision } from './host'
+import { host, type History, type Repo, type RepoModels, type Revision, type Reach } from './host'
+import { buildFile, releaseFile } from './archive'
 
 const PREFIX = 'github://'
 /** Files that a git repository may hold on GitHub are smaller than this; LFS files are not counted. */
@@ -28,13 +29,14 @@ export class GitHubError extends Error { constructor(public status: number, mess
 
 /** GitHub's answer to a failed request, in words for the person who made it. */
 export function explain(e: unknown): GitHubError {
+  if (e instanceof GitHubError) return e
   const text = ((e as Error)?.message ?? '').replace(/^Error invoking remote method '\w+': (Error: )?/, '')
   const [, code, rest] = /^(\d{3}) ([\s\S]*)$/.exec(text) ?? []
   if (!code) return new GitHubError(0, /failed to fetch|net::|resolve host|timeout|timed out/i.test(text) ? 'GitHub cannot be reached. Check the connection.' : text || 'GitHub cannot be reached')
   let said = ''
   try { said = JSON.parse(rest).message } catch { said = rest }
   if (code === '401') return new GitHubError(401, said.startsWith('Sign in') ? said : 'GitHub no longer accepts this sign-in. Sign in again.')
-  if (/rate limit/i.test(said)) return new GitHubError(+code, 'GitHub limits how often Facet may ask. Try again in a few minutes.')
+  if (/rate limit/i.test(said)) return new GitHubError(429, 'GitHub limits how often Facet may ask. Try again in a few minutes.')
   if (code === '404') return new GitHubError(404, 'GitHub cannot find this, or this sign-in may not read it.')
   if (code === '403') return new GitHubError(403, `This sign-in may not read that. ${said}`)
   return new GitHubError(+code, `GitHub answered: ${said || code}`)
@@ -199,28 +201,44 @@ function modelsAround(address: string): Promise<RepoModels> {
   return models
 }
 
-// ---- The app's file calls, for paths on disk and addresses on GitHub alike ----
+// ---- The app's file calls, for addresses on GitHub ----
 
-export const files = {
-  async read(path: string, main: boolean): Promise<{ data: Uint8Array; mtime: number; size: number; id?: string }> {
-    if (!onGitHub(path)) return host.read(path, main)
-    const p = placeOf(path), e = await entry(p)
+/** What the API says of one file. GraphQL needs a sign-in, and this does not. */
+async function plainEntry(p: Place): Promise<{ sha: string; size: number }> {
+  const f = await json(`/repos/${p.repo}/contents/${part(p.path)}?ref=${encodeURIComponent(p.ref)}`)
+  return { sha: f.sha, size: f.size }
+}
+const signedOut = (e: unknown) => e instanceof GitHubError && e.status === 401
+
+async function namesIn(p: Place, dir: string): Promise<string[]> {
+  const t = await modelsAround(addressOf(p)), start = dir ? `${dir}/` : ''
+  if (!t.cut) return t.paths.filter((x) => x.startsWith(start)).map((x) => x.slice(start.length)).filter((x) => !x.includes('/'))
+  const r = await graph('query($owner:String!,$name:String!,$at:String!){repository(owner:$owner,name:$name){object(expression:$at){... on Tree{entries{name type}}}}}', { ...split(p.repo), at: `${p.ref}:${dir}` })
+  return (r.object?.entries ?? []).filter((e: any) => e.type === 'blob' && MODEL.test(e.name)).map((e: any) => e.name)
+}
+
+export const remote = {
+  async read(path: string): Promise<{ data: Uint8Array; mtime: number; size: number; id?: string }> {
+    const p = placeOf(path), e = await entry(p).catch((why) => { if (signedOut(why)) return plainEntry(p); throw why })
     const data = await blob(p.repo, e.sha)
     return { data, mtime: 0, size: data.length, id: e.sha }
   },
-  readSibling: (path: string, rel: string) => (onGitHub(path) ? companion(placeOf(path), rel) : host.readSibling(path, rel)),
-  history: (path: string) => (onGitHub(path) ? history(path) : host.history(path)),
-  models: (path: string): Promise<RepoModels | null> => (onGitHub(path) ? modelsAround(path) : host.models(path)),
+  readSibling: (path: string, rel: string) => companion(placeOf(path), rel),
+  async history(path: string): Promise<History> {
+    try { return await history(path) } catch (e) {
+      if (!signedOut(e)) throw e
+      const { repo, ref, path: rel } = placeOf(path)
+      return { repo: { ok: false, reason: 'signed-out', root: PREFIX + repo, rel, branch: refName(ref) }, revisions: [], dirty: false }
+    }
+  },
+  models: modelsAround,
   /** On GitHub everything is committed. */
-  changes: async (path: string): Promise<RepoChanges | null> => (onGitHub(path) ? null : host.changes(path)),
-  blob: (root: string, sha: string, local = false) => (onGitHub(root) ? blob(root.slice(PREFIX.length), sha) : host.blob(root, sha, local)),
-  blobSibling: (root: string, rev: string, path: string, rel: string) => (onGitHub(root) ? companion({ repo: root.slice(PREFIX.length), ref: rev, path }, rel) : host.blobSibling(root, rev, path, rel)),
+  changes: async () => null,
+  blob: (root: string, sha: string) => blob(root.slice(PREFIX.length), sha),
+  blobSibling: (root: string, rev: string, path: string, rel: string) => companion({ repo: root.slice(PREFIX.length), ref: rev, path }, rel),
   async folder(path: string): Promise<string[]> {
-    if (!onGitHub(path)) return host.folder(path)
     const p = placeOf(path), dir = p.path.split('/').slice(0, -1).join('/')
-    const r = await graph('query($owner:String!,$name:String!,$at:String!){repository(owner:$owner,name:$name){object(expression:$at){... on Tree{entries{name type}}}}}', { ...split(p.repo), at: `${p.ref}:${dir}` })
-    const list: string[] = (r.object?.entries ?? []).filter((e: any) => e.type === 'blob' && MODEL.test(e.name)).map((e: any) => e.name)
-    return list.sort(byName).map((n) => addressOf({ ...p, path: dir ? `${dir}/${n}` : n }))
+    return (await namesIn(p, dir)).sort(byName).map((n) => addressOf({ ...p, path: dir ? `${dir}/${n}` : n }))
   },
 }
 
@@ -236,13 +254,35 @@ export interface ChangeItem { path: string; from: string; status: 'added' | 'rem
 
 const repoItem = (r: any): RepoItem => ({ name: r.full_name, description: r.description, branch: r.default_branch, pushed: r.pushed_at, hidden: r.private })
 
-/** Repositories the person can read, the last changed first. */
-export async function repositories(): Promise<RepoItem[]> {
-  const out: RepoItem[] = []
+/** How many repositories it asks about at the same time. */
+const AT_ONCE = 20
+
+/** Whether GitHub answers this path for the sign-in there is. */
+async function allows(path: string): Promise<boolean> {
+  try { await json(path); return true } catch (e) {
+    if (e instanceof GitHubError && [403, 404].includes(e.status)) return false
+    throw e
+  }
+}
+/**
+ * Was the token made for this repository? GitHub does not tell, and lists every public one too. A private one can be
+ * read only then. A public one always can, but who works on it is answered only to a token made for it.
+ */
+const madeFor = (r: RepoItem) => allows(`/repos/${r.name}/${r.hidden ? 'branches' : 'collaborators'}?per_page=1`)
+
+/** The repositories of the person who signed in, the last changed first. For a token made for `chosen` ones, only those. */
+export async function repositories(reach: Reach): Promise<RepoItem[]> {
+  const all: RepoItem[] = []
   for (let page = 1; page <= 5; page++) {
     const l = await json(`/user/repos?sort=pushed&per_page=${PAGE}&page=${page}`)
-    out.push(...l.map(repoItem))
+    all.push(...l.map(repoItem))
     if (l.length < PAGE) break
+  }
+  if (reach === 'all') return all
+  const out: RepoItem[] = []
+  for (let i = 0; i < all.length; i += AT_ONCE) {
+    const some = all.slice(i, i + AT_ONCE), ok = await Promise.all(some.map(madeFor))
+    out.push(...some.filter((_, k) => ok[k]))
   }
   return out
 }
@@ -281,6 +321,37 @@ export async function changesIn(repo: string, p: PullItem): Promise<{ list: Chan
     if (l.length < PAGE) break
   }
   return { list, base: await base }
+}
+
+// ---- Releases and builds ----
+
+export interface FileItem { source: string; name: string; size: number; /** GitHub has deleted it. */ gone?: boolean }
+/** A release, or a run of a workflow, and the files it left. */
+export interface Bundle { id: number; title: string; /** How a version from it is called. */ label: string; about: string; date: string; state: 'release' | 'passed' | 'failed'; files: FileItem[] }
+
+/** Releases with a zip or a model, newest first. */
+export async function releases(repo: string): Promise<Bundle[]> {
+  const l = await json(`/repos/${repo}/releases?per_page=${PAGE}`)
+  return l.map((r: any): Bundle => ({
+    id: r.id, title: r.tag_name, label: r.tag_name, about: r.name && r.name !== r.tag_name ? r.name : '', date: r.published_at ?? r.created_at, state: 'release',
+    files: r.assets.filter((a: any) => /\.zip$/i.test(a.name) || MODEL.test(a.name)).map((a: any) => ({ source: releaseFile(repo, a.id), name: a.name, size: a.size })),
+  })).filter((b: Bundle) => b.files.length)
+}
+
+/** Runs of GitHub Actions that left files, newest first. */
+export async function builds(repo: string): Promise<Bundle[]> {
+  const [{ artifacts }, { workflow_runs: runs }] = await Promise.all([json(`/repos/${repo}/actions/artifacts?per_page=${PAGE}`), json(`/repos/${repo}/actions/runs?per_page=${PAGE}`)])
+  const byRun = new Map<number, any[]>()
+  for (const a of artifacts) { const id = a.workflow_run?.id ?? 0; byRun.set(id, [...(byRun.get(id) ?? []), a]) }
+  return [...byRun].map(([id, l]): Bundle => {
+    // An old run can be missing from the list of runs; its files still say where they come from.
+    const run = runs.find((r: any) => r.id === id), at = l[0].workflow_run, sha = at?.head_sha?.slice(0, 7) ?? ''
+    return {
+      id, title: run ? `${run.name} #${run.run_number}` : `Build of ${sha}`, label: run ? `#${run.run_number}` : sha,
+      about: [at?.head_branch, sha].filter(Boolean).join(', '), date: run?.run_started_at ?? l[0].created_at, state: run?.conclusion === 'failure' ? 'failed' : 'passed',
+      files: l.map((a: any) => ({ source: buildFile(repo, a.id), name: `${a.name}.zip`, size: a.size_in_bytes, gone: a.expired })),
+    }
+  }).sort((a, b) => b.date.localeCompare(a.date))
 }
 
 export interface Link { repo: string; pull?: number; path?: string; ref?: string; /** The branch and the path as they stand in the link: where one ends only the list of branches tells. */ tail?: string }

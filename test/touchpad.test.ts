@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { Controls } from '../src/view/controls'
 
 const { Frames, millimetres } = createRequire(import.meta.url)('../electron/touchpad.cjs')
@@ -47,6 +47,54 @@ it('turns the view only while a chosen key is held', () => {
   settle()
   expect(c.az).toBe(turned)
   expect(c.target.distanceTo(was)).toBeGreaterThan(0.1)
+})
+
+afterEach(() => { vi.restoreAllMocks() })
+
+/** A pad whose reports come 8 ms apart. `one` moves the finger that is left of two. */
+function timed() {
+  let now = 1000
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const p = pad()
+  const report = (list: { id: number; x: number; y: number }[]) => { now += 8; p.c.touchpad(list, []) }
+  return { ...p, fingers: (x: number) => report([{ id: 1, x, y: 30 }, { id: 2, x: x + 20, y: 30 }]), one: (x: number, id = 1) => report([{ id, x, y: 30 }]), lift: () => report([]) }
+}
+
+it('turns the view with one finger after the other lifts, and moves it again when that is back', () => {
+  const { c, fingers, one, settle } = timed()
+  const { az } = c, start = c.target.clone()
+  for (let i = 0; i <= 10; i++) fingers(50 + i)
+  settle()
+  const moved = c.target.clone()
+  expect(moved.distanceTo(start)).toBeGreaterThan(0.1)
+  expect(c.az).toBe(az)
+  for (let i = 0; i <= 40; i++) one(50 + i * 0.5)
+  settle()
+  const turned = c.az
+  expect(turned).toBeLessThan(az - 0.3)
+  expect(c.target.distanceTo(moved)).toBe(0)
+  for (let i = 0; i <= 10; i++) fingers(70 + i)
+  settle()
+  expect(c.az).toBe(turned)
+  expect(c.target.distanceTo(moved)).toBeGreaterThan(0.1)
+  // Either finger may be the one that stays.
+  for (let i = 0; i <= 40; i++) one(90 + i * 0.5, 2)
+  settle()
+  expect(c.az).toBeLessThan(turned - 0.3)
+})
+
+it('does not turn the view when both fingers leave a moment apart, or with one finger from the start', () => {
+  const { c, fingers, one, lift, settle } = timed()
+  const { az } = c
+  for (let i = 0; i <= 10; i++) fingers(50 + i)
+  for (let i = 0; i < 5; i++) one(50 + i * 2)
+  lift()
+  settle()
+  const was = c.target.clone()
+  for (let i = 0; i <= 40; i++) one(50 + i)
+  settle()
+  expect(c.az).toBe(az)
+  expect(c.target.distanceTo(was)).toBe(0)
 })
 
 it('spreads a move over frames and ends exactly where the fingers asked', () => {

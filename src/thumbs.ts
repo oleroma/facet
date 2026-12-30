@@ -2,7 +2,8 @@
 // first; after them, all the versions of a repository that someone asked to have ready in advance.
 import { computed, signal } from '@preact/signals'
 import { host, type Revision } from './host'
-import { files, onGitHub } from './github'
+import { onGitHub } from './github'
+import { files } from './files'
 import { addressIn } from './tree'
 import { buffersOf, loadShape, readsAlone, Z_UP } from './engine/load'
 import PainterWorker from './workers/painter?worker'
@@ -201,6 +202,15 @@ export async function wantThumb(root: string, now: Revision, old: Revision | und
   const r = await soon({ key, root, now, old, smooth, local: false })
   if (my !== round) return
   show(now.hash, 'facts' in r ? { facts: r.facts, url: urlOf(r.picture) } : { note: r.note || 'No preview' })
+}
+
+/** The address of a picture of one model alone, or null if it can't be drawn. Whoever asks gives the address back. */
+export async function picture(root: string, now: Revision, smooth: boolean): Promise<string | null> {
+  const key = keyOf(now, undefined, smooth), have = await host.cacheGet(key).catch(() => null)
+  if (have?.length) { try { return urlOf(unpack(have).picture as BlobPart) } catch { /* damaged: draw it again */ } }
+  if (now.size > limitOf(root)) return null
+  const r = await soon({ key, root, now, old: undefined, smooth, local: false })
+  return 'facts' in r ? urlOf(r.picture) : null
 }
 
 // ---- A whole repository in advance ----

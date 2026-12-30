@@ -45,14 +45,14 @@ class Storage(private val context: Context) {
         if (!canReadAll()) return null
         val path = try { Os.readlink("/proc/self/fd/${descriptor.fd}") } catch (_: ErrnoException) { return null }
         val file = File(appPath(path))
-        return file.takeIf { it.path.startsWith("/storage/") && isModel(it.name) && it.canRead() && it.length() == descriptor.statSize }
+        return file.takeIf { it.path.startsWith("/storage/") && (isModel(it.name) || isZip(it.name)) && it.canRead() && it.length() == descriptor.statSize }
     }
 
     private fun copy(uri: Uri, descriptor: ParcelFileDescriptor): File {
         val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: uri.lastPathSegment
         val target = File(copies, "${UUID.randomUUID()}/${modelName(name, context.contentResolver.getType(uri))}")
-        if (!isModel(target.name)) throw IOException("Facet cannot open ${target.name}")
+        if (!isModel(target.name) && !isZip(target.name)) throw IOException("Facet cannot open ${target.name}")
         target.parentFile!!.mkdirs()
         ParcelFileDescriptor.AutoCloseInputStream(descriptor.dup()).use { from -> target.outputStream().use { from.copyTo(it) } }
         return target

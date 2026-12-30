@@ -187,8 +187,21 @@ class MainActivity : Activity() {
         shown = file
         watch?.close()
         watch = FileWatch(file) { bridge?.send("changed", file.path) }
-        title = file.name
-        setTaskDescription(android.app.ActivityManager.TaskDescription.Builder().setLabel(file.name).build())
+        nameWindow(file.name)
+    }
+
+    /** The window now shows a model from GitHub or a zip, which is no file to watch or to come back to. */
+    fun showOther(name: String) = runOnUiThread {
+        source = null
+        shown = null
+        watch?.close()
+        watch = null
+        nameWindow(name)
+    }
+
+    private fun nameWindow(name: String) {
+        title = name
+        setTaskDescription(android.app.ActivityManager.TaskDescription.Builder().setLabel(name).build())
     }
 
     /** Lets the person choose a file, and waits for it. */

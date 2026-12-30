@@ -1,5 +1,6 @@
 // The folders of a repository that lead to models, for the panel on the left.
-import { byName, onGitHub, placeOf } from './github'
+import { byName, onGitHub, placeOf, related } from './github'
+import { fileOf, inZip } from './archive'
 
 export interface Folder {
   /** A folder that holds nothing but one other folder shares a row with it, as in "parts/left". */
@@ -58,4 +59,25 @@ export function addressIn(root: string, path: string): string {
 }
 
 /** The name of the repository at `root`. */
-export const repoName = (root: string) => (onGitHub(root) ? placeOf(root).repo.split('/')[1] : root.split(/[\\/]/).filter(Boolean).pop() ?? root)
+export const repoName = (root: string) => (inZip(root) ? fileOf(root) : onGitHub(root) ? placeOf(root).repo.split('/')[1] : root.split(/[\\/]/).filter(Boolean).pop() ?? root)
+
+/** How many of the folders right above two files have the same names. */
+function sharedFolders(a: string, b: string): number {
+  const x = a.toLowerCase().split('/').reverse(), y = b.toLowerCase().split('/').reverse()
+  let n = 1
+  while (n < x.length && n < y.length && x[n] === y[n]) n++
+  return n - 1
+}
+
+/** A model's name without its ending and its number: bracket for bracket-v2.stl. */
+const stem = (path: string) => nameOf(path).toLowerCase().replace(/\.[^.]*$/, '').replace(/[\s._-]*v?\d+$/, '')
+
+/** Which model in a zip is the open one: `sure` when its name leaves no doubt, else the `close` ones to choose from, best first. */
+export function matchIn(paths: string[], path: string): { sure: string | null; close: string[] } {
+  const name = nameOf(path).toLowerCase(), ending = name.slice(name.lastIndexOf('.'))
+  const named = paths.filter((p) => nameOf(p).toLowerCase() === name).sort((a, b) => sharedFolders(b, path) - sharedFolders(a, path))
+  if (named.length === 1 || (named.length > 1 && sharedFolders(named[0], path) > sharedFolders(named[1], path))) return { sure: named[0], close: named }
+  if (named.length) return { sure: null, close: named }
+  const same = (p: string) => (nameOf(p).toLowerCase().endsWith(ending) ? 1 : 0)
+  return { sure: null, close: paths.filter((p) => related(p, path) || stem(p) === stem(path)).sort((a, b) => same(b) - same(a)) }
+}

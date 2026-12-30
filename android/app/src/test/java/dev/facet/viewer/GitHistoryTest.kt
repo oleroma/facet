@@ -113,6 +113,16 @@ class GitHistoryTest {
         assertEquals(all, git.models(File(dir, "a é/deep/B.STL"))!!.paths)
         // The open file is there even when git ignores it.
         assertEquals(all + "own.off", git.models(File(dir, "own.off"))!!.paths)
+        // From an ignored folder, all its models are there, and they stay when another model is opened.
+        put("out/v1/deep.OBJ", ""); put("out/readme.md", ""); put("cache/no.stl", ""); put("parts/a.off", ""); put("parts/b.off", "")
+        put(".gitignore", "/out/\n/cache/\n*.off\n")
+        val opened = all + setOf("out/built.stl", "out/v1/deep.OBJ")
+        assertEquals(opened, git.models(File(dir, "out/v1/deep.OBJ"))!!.paths)
+        assertEquals(opened, git.models(File(dir, "top.stl"))!!.paths)
+        // When git ignores the file and not its folder, that folder's models are there.
+        assertEquals(opened + setOf("parts/a.off", "parts/b.off"), git.models(File(dir, "parts/a.off"))!!.paths)
+        File(dir, "out/v1").deleteRecursively(); File(dir, "parts").deleteRecursively()
+        assertEquals(all + "out/built.stl", git.models(File(dir, "top.stl"))!!.paths)
         assertNull(git.models(File(top, "x.stl")))
     }
 

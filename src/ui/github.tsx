@@ -1,34 +1,71 @@
-// The GitHub window: sign in, choose a repository, then open one of its models or what a pull request changes.
-import { useEffect, useMemo, useState } from 'preact/hooks'
+// GitHub: signing in, the repositories to choose from, and the window that opens a link.
+import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ComponentChildren } from 'preact'
 import { signal } from '@preact/signals'
-import { ArrowLeft, Box, CircleAlert, FolderGit2, GitBranch, GitPullRequest, Lock, X } from 'lucide-preact'
-import { host } from '../host'
+import { Check, CircleAlert, FolderGit2, FolderOpen, KeyRound, Link2, X } from 'lucide-preact'
+import { host, type Reach } from '../host'
 import * as gh from '../github'
 import * as st from '../store'
+import { shelf } from '../shelf'
 import { holds } from '../tree'
-import { ago, bytes, Find } from './bits'
+import { Find } from './bits'
+import { openPull } from './bundles'
 
-type Page = { at: 'repos' } | { at: 'repo'; repo: gh.RepoItem; tab: 'models' | 'pulls'; ref: string } | { at: 'pull'; repo: gh.RepoItem; pull: gh.PullItem }
+/** Whether the window that opens a link is there. */
+export const linking = signal(false)
+export const openLink = () => { linking.value = true }
+export const closeLink = () => { linking.value = false }
+/** Whether the panel on the left shows the repositories to choose from. */
+export const browsing = signal(false)
+/** What the sign-in reaches, false without one, or null until that is known. */
+export const signedIn = signal<Reach | false | null>(null)
+/** Counts sign-ins, because what an earlier one could not read may be there now. */
+export const signIns = signal(0)
 
-/** Pages from the first to the one shown, or null while the window is closed. */
-export const pages = signal<Page[] | null>(null)
-const signedIn = signal<boolean | null>(null)
-const TOKEN_PAGE = 'https://github.com/settings/personal-access-tokens/new?name=Facet&description=Lets+Facet+read+models+and+their+history&contents=read&pull_requests=read'
-
-export async function openGitHub() {
-  pages.value ??= [{ at: 'repos' }]
-  signedIn.value = await host.githubSignedIn()
+/** The repositories that the sign-in is for. */
+export const mine = signal<{ list?: gh.RepoItem[]; error?: string }>({})
+let asking = 0
+/** Asks which repositories there are, unless that is known. */
+export async function askMine(): Promise<gh.RepoItem[]> {
+  if (mine.value.list) return mine.value.list
+  const my = ++asking
+  try {
+    const reach = await host.githubSignedIn()
+    if (my !== asking) return []
+    signedIn.value = reach
+    if (!reach) return []
+    mine.value = {}
+    const list = await gh.repositories(reach)
+    if (my === asking) mine.value = { list }
+    return my === asking ? list : []
+  } catch (e) {
+    if (my !== asking) return []
+    const why = gh.explain(e)
+    if (why.status === 401) signedIn.value = false
+    mine.value = { error: why.message }
+    return []
+  }
 }
-export const closeGitHub = () => { pages.value = null }
-/** One page back, or closes the window from the first. */
-export function back() { const l = pages.value!; pages.value = l.length > 1 ? l.slice(0, -1) : null }
-// The window may have been closed while a page was loading.
-const go = (p: Page) => { if (pages.value) pages.value = [...pages.value, p] }
-const swap = (p: Page) => { if (pages.value) pages.value = [...pages.value.slice(0, -1), p] }
+const forgetMine = () => { asking++; mine.value = {} }
+
+/** At the start: the repository that was open last, or the only one that the sign-in is for. */
+export async function start() {
+  st.viewer.showEmpty()
+  st.goHome()
+  if (st.SMALL.matches && !shelf.value.length) st.showPanel('tree')
+  const list = await askMine()
+  if (!shelf.value.length && list.length === 1) st.goHome(list[0].name)
+}
+
+/** The repository that a token is asked for, or none for any. */
+const tokenFor = signal('')
+/** Counts the times a token was asked for, to put the keyboard in its field each time. */
+const asked = signal(0)
+/** Opens the settings where a token goes, to read this repository with it. */
+export function askToken(repo = '') { tokenFor.value = repo; asked.value++; closeLink(); st.showPanel('view') }
 
 /** Runs `get` again whenever `key` changes. */
-function useLoad<T>(key: string, get: () => Promise<T>): { data?: T; error?: string } {
+export function useLoad<T>(key: string, get: () => Promise<T>): { data?: T; error?: string } {
   const [r, set] = useState<{ key: string; data?: T; error?: string }>({ key })
   useEffect(() => {
     let on = true
@@ -42,165 +79,144 @@ function useLoad<T>(key: string, get: () => Promise<T>): { data?: T; error?: str
   return r.key === key ? r : {}
 }
 
-export function GitHubWindow() {
-  const l = pages.value
-  if (!l) return null
-  const p = l.at(-1)!
+export const Problem = ({ text }: { text: string }) => <p class="problem" role="alert"><CircleAlert size={16} />{text}</p>
+
+/** A list that is loading, failed, empty or there. */
+export function Results<T>({ r, none, children }: { r: { data?: T[]; error?: string }; none: string; children: (x: T) => ComponentChildren }) {
+  if (r.error) return <Problem text={r.error} />
+  if (!r.data) return <Loading />
+  return r.data.length ? <>{r.data.map(children)}</> : <p class="note">{none}</p>
+}
+export const Loading = () => <div class="loading" role="status" aria-label="Loading"><i /><i /><i /><i /></div>
+
+export function LinkWindow() {
+  if (!linking.value) return null
   return (
-    <div class="veil" onClick={(e) => { if (e.target === e.currentTarget) closeGitHub() }}>
-      <section class="github" role="dialog" aria-modal="true" aria-label="GitHub">
-        <div class="tabs">
-          {l.length > 1 && <button class="ico" aria-label="Back" title="Back" onClick={back}><ArrowLeft size={16} /></button>}
-          <b>{p.at === 'repos' ? 'GitHub' : p.at === 'repo' ? p.repo.name : `#${p.pull.number} ${p.pull.title}`}</b>
-          {signedIn.value && p.at === 'repos' && <button class="other" onClick={async () => { await host.githubSignOut(); signedIn.value = false }}>Sign out</button>}
-          <button class={`ico ${signedIn.value && p.at === 'repos' ? '' : 'end'}`} aria-label="Close" title="Close (Esc)" onClick={closeGitHub}><X size={16} /></button>
-        </div>
-        {signedIn.value === false ? <SignIn /> : signedIn.value && (p.at === 'repos' ? <Repos /> : p.at === 'repo' ? <Repo page={p} /> : <Pull page={p} />)}
+    <div class="veil" onClick={(e) => { if (e.target === e.currentTarget) closeLink() }}>
+      <section class="github" role="dialog" aria-modal="true" aria-label="Open a repository">
+        <div class="tabs"><b>Open a repository</b><button class="ico end" aria-label="Close" title="Close (Esc)" onClick={closeLink}><X size={16} /></button></div>
+        <Link />
       </section>
     </div>
   )
 }
 
-function SignIn() {
-  const [token, setToken] = useState('')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const enter = async (t?: string) => {
+/** A list longer than this can be searched. */
+const FEW = 8
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+/** The repositories of the sign-in and those that were opened before, with what else can be opened. */
+export function Repositories({ chosen, pick }: { chosen: () => void; /** Opens a file from this device. */ pick: () => void }) {
+  const [find, setFind] = useState('')
+  useEffect(() => { askMine() }, [])
+  const here = st.slug.value, { list, error } = mine.value
+  const own = (name: string) => !!list?.some((x) => sameName(x.name, name))
+  const names = [...shelf.value.map((x) => x.name), ...(list ?? []).map((x) => x.name).filter((n) => !shelf.value.some((x) => sameName(x.name, n)))]
+  return (
+    <>
+      {names.length > FEW && <Find value={find} on={setFind} hint="Find a repository" />}
+      {names.filter((n) => holds(n, find.trim())).map((name) => {
+        const on = !!here && sameName(name, here)
+        return (
+          <div class={`row ${on ? 'on' : ''}`} key={name}>
+            <button class="main" onClick={() => { chosen(); if (!on) st.openRepo(name) }}><FolderGit2 size={18} /><span><strong>{name.split('/')[1]}</strong><small>{name}{on && ', open now'}</small></span></button>
+            {on ? <Check size={18} aria-label="Open now" /> : list && !own(name) && <button class="ico" aria-label={`Remove ${name} from this list`} title="Remove from this list" onClick={() => st.forgetRepo(name)}><X size={16} /></button>}
+          </div>
+        )
+      })}
+      {signedIn.value && !list && (error ? <><Problem text={error} /><p class="note"><button class="ghosty line" onClick={askMine}>Try again</button></p></> : <Loading />)}
+      {signedIn.value === 'chosen' && list && !list.length && <p class="note">Your token is not for any repository. Make one on GitHub that is.</p>}
+      {(names.length > 0 || signedIn.value) && <hr />}
+      {signedIn.value === false && <button class="row" onClick={() => askToken()}><KeyRound size={18} /><span><strong>Sign in to GitHub</strong><small>To see your own repositories</small></span></button>}
+      <button class="row" onClick={openLink}><Link2 size={18} /><span><strong>Open a repository by link</strong><small>Any public one</small></span></button>
+      <button class="row" onClick={pick}><FolderOpen size={18} /><span><strong>Open a file or zip</strong><small>From this {host.phone ? 'phone' : 'computer'}</small></span></button>
+    </>
+  )
+}
+
+/** The page on GitHub that makes a token which only reads, with everything but the repositories filled in. */
+const tokenPage = (owner: string) => `https://github.com/settings/personal-access-tokens/new?name=Facet&description=Lets+Facet+read+models+and+their+history&contents=read&pull_requests=read&actions=read${owner ? `&target_name=${encodeURIComponent(owner)}` : ''}`
+
+/** Opens what a pasted address names: a repository, a branch, a model or a pull request. */
+async function follow(link: gh.Link): Promise<void> {
+  const l = await gh.settle(link)
+  const { name } = await gh.repository(l.repo), pull = l.pull ? await gh.pull(name, l.pull) : null
+  closeLink()
+  browsing.value = false
+  st.tab.value = pull ? 'pulls' : 'files'
+  if (pull) openPull(pull)
+  await st.openRepo(name, { ref: l.ref, path: l.path })
+}
+
+/** What a form is doing, and what went wrong. */
+function useTask() {
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  const run = async (task: () => Promise<void>, explain = (e: gh.GitHubError) => e.message) => {
     setBusy(true); setError('')
-    try { await host.githubSignIn(t); signedIn.value = true } catch (e) { setError(gh.explain(e).message) }
+    try { await task() } catch (e) {
+      const why = gh.explain(e)
+      if (why.status === 401) signedIn.value = false
+      setError(explain(why))
+    }
     setBusy(false)
   }
+  return { error, busy, run }
+}
+
+function Link() {
+  const [text, setText] = useState(''), link = gh.readLink(text), { error, busy, run } = useTask()
   return (
-    <form class="signin" onSubmit={(e) => { e.preventDefault(); enter(token) }}>
-      <p>Open models straight from your repositories, with their history, and see what a pull request changes. Facet only reads.</p>
-      {!host.phone && <><button type="button" class="primary" disabled={busy} onClick={() => enter()}>Use git's sign-in</button><p class="or">or with a token</p></>}
-      <ol>
-        <li><button type="button" class="link" onClick={() => host.openUrl(TOKEN_PAGE)}>Make a token on GitHub</button>. Under Repository access, choose All repositories to include private ones.</li>
-        <li>Paste it here.</li>
-      </ol>
-      <input type="password" autocomplete="off" aria-label="GitHub token" placeholder="github_pat_…" value={token} onInput={(e) => setToken(e.currentTarget.value)} />
-      <button class={host.phone ? 'primary' : 'ghosty line'} disabled={busy || !token.trim()}>{busy ? 'Signing in' : 'Sign in'}</button>
+    <form class="signin" onSubmit={(e) => {
+      e.preventDefault()
+      if (link) run(() => follow(link), (why) => (why.status === 404 ? `GitHub cannot find ${link.repo}. If it is private, sign in with a token made for it.` : why.message))
+    }}>
+      <label for="repository">Name or link</label>
+      <input id="repository" type="text" autocomplete="off" autocapitalize="off" spellcheck={false} placeholder="owner/name" value={text} onInput={(e) => setText(e.currentTarget.value)} />
+      <p>Links to a model, a branch or a pull request work too.</p>
       {error && <Problem text={error} />}
-      <small>{host.phone ? 'The token is kept encrypted on this phone.' : 'The sign-in is kept encrypted on this computer.'}</small>
+      <button class="primary" disabled={busy || !link}>{busy ? 'Opening' : 'Open'}</button>
+      {error && link && <button type="button" class="ghosty line" onClick={() => askToken(link.repo)}>Use a token for it</button>}
     </form>
   )
 }
 
-const Problem = ({ text }: { text: string }) => <p class="problem" role="alert"><CircleAlert size={16} />{text}</p>
-
-/** A list that is loading, failed, empty or there. */
-function Results<T>({ r, none, children }: { r: { data?: T[]; error?: string }; none: string; children: (x: T) => ComponentChildren }) {
-  if (r.error) return <Problem text={r.error} />
-  if (!r.data) return <div class="loading" role="status" aria-label="Loading"><i /><i /><i /><i /></div>
-  return r.data.length ? <>{r.data.map(children)}</> : <p class="note">{none}</p>
+/** Opens the repository the sign-in was asked for, or the only one it is for, or shows those there are. */
+async function afterSignIn(repo: string) {
+  signIns.value++
+  tokenFor.value = ''
+  forgetMine()
+  if (st.SMALL.matches) st.panel.value = { ...st.panel.value, view: false }
+  if (repo) { askMine(); return follow({ repo }) }
+  const list = await askMine()
+  if (list.length === 1) return follow({ repo: list[0].name })
+  browsing.value = true
+  st.showPanel('tree')
 }
 
-const enterRepo = (r: gh.RepoItem) => go({ at: 'repo', repo: r, tab: 'models', ref: r.branch })
-
-/** Follows a pasted address to the repository, pull request or model it names. */
-async function follow(link: gh.Link) {
-  try {
-    const l = await gh.settle(link)
-    if (l.path && l.ref) { openModel(gh.addressOf({ repo: l.repo, ref: l.ref, path: l.path })); return }
-    const repo = await gh.repository(l.repo)
-    if (l.pull) go({ at: 'pull', repo, pull: await gh.pull(l.repo, l.pull) })
-    else go({ at: 'repo', repo, tab: 'models', ref: l.ref ?? repo.branch })
-  } catch (e) { st.say(gh.explain(e).message, true) }
-}
-
-function Repos() {
-  const [find, setFind] = useState('')
-  const r = useLoad('repos', gh.repositories)
-  const link = find.includes('/') ? gh.readLink(find) : null
-  const shown = { ...r, data: link ? r.data?.filter((x) => holds(x.name, link.repo)) : r.data?.filter((x) => holds(`${x.name} ${x.description ?? ''}`, find)) }
+/** The part of the settings that signs in to GitHub and out of it. */
+export function Account() {
+  useEffect(() => { askMine() }, [])
+  if (!signedIn.value || tokenFor.value) return <SignIn repo={tokenFor.value} />
   return (
     <>
-      <Find value={find} on={setFind} hint="Find a repository, or paste a GitHub link" go={() => link && follow(link)} />
-      <div class="list">
-        {link && <button class="row" onClick={() => follow(link)}><FolderGit2 size={17} /><span><strong>Open {link.repo}</strong><small>{link.pull ? `Pull request #${link.pull}` : link.path ?? 'By its address'}</small></span></button>}
-        {!(link && !shown.data?.length) && <Results r={shown} none={find ? 'No repository with that name.' : 'This sign-in can read no repositories yet.'}>
-          {(x) => <button class="row" key={x.name} onClick={() => enterRepo(x)}><FolderGit2 size={17} /><span><strong>{x.name}{x.hidden && <Lock size={12} aria-label="Private" />}</strong><small>{x.description || `Changed ${ago(x.pushed)}`}</small></span></button>}
-        </Results>}
-      </div>
+      <p class="about">Signed in. Your repositories are in the panel on the left.</p>
+      <button class="ghosty wide" onClick={async () => { await host.githubSignOut(); signedIn.value = false; forgetMine() }}>Sign out, or use another token</button>
     </>
   )
 }
 
-function Repo({ page }: { page: Extract<Page, { at: 'repo' }> }) {
-  const { repo, tab, ref } = page
-  const [find, setFind] = useState('')
-  const refs = useLoad(repo.name, () => gh.branches(repo.name))
-  const all = useMemo(() => [...new Set([ref, repo.branch, ...(refs.data ?? [])])], [refs.data, ref])
+function SignIn({ repo }: { repo: string }) {
+  const [token, setToken] = useState(''), { error, busy, run } = useTask(), field = useRef<HTMLInputElement>(null)
+  useEffect(() => { if (asked.value) field.current!.focus() }, [asked.value])
+  const signIn = (t?: string) => run(async () => { await host.githubSignIn(t); await afterSignIn(repo) })
   return (
-    <>
-      <div class="within">
-        <div class="seg" role="tablist">
-          <button role="tab" aria-selected={tab === 'models'} aria-checked={tab === 'models'} onClick={() => swap({ ...page, tab: 'models' })}>Models</button>
-          <button role="tab" aria-selected={tab === 'pulls'} aria-checked={tab === 'pulls'} onClick={() => swap({ ...page, tab: 'pulls' })}>Pull requests</button>
-        </div>
-        {tab === 'models' && <label class="pick"><GitBranch size={14} /><select aria-label="Branch" value={ref} onChange={(e) => swap({ ...page, ref: e.currentTarget.value })}>{all.map((b) => <option value={b}>{b}</option>)}</select></label>}
-      </div>
-      <Find value={find} on={setFind} hint={tab === 'models' ? 'Find a model' : 'Find a pull request'} />
-      <div class="list">{tab === 'models' ? <Models repo={repo.name} branch={ref} find={find} /> : <Pulls repo={repo} find={find} />}</div>
-    </>
-  )
-}
-
-function openModel(address: string) { closeGitHub(); st.openFile(address) }
-
-function Models({ repo, branch, find }: { repo: string; branch: string; find: string }) {
-  const r = useLoad(`${repo} ${branch}`, () => gh.modelsIn(repo, branch))
-  const list = r.data?.list.filter((m) => holds(m.path, find))
-  return (
-    <>
-      <Results r={{ error: r.error, data: list }} none={find ? 'No model with that name.' : 'This branch has no 3D models.'}>
-        {(m) => {
-          const address = gh.addressOf({ repo, ref: branch, path: m.path })
-          return (
-            <div class="row" key={m.path}>
-              <button class="main" onClick={() => openModel(address)}><Box size={17} /><span><strong>{st.base(m.path)}</strong><small>{m.path.includes('/') ? `${m.path.slice(0, m.path.lastIndexOf('/'))}, ` : ''}{bytes(m.size)}</small></span></button>
-              {st.model.value && <button class="ghosty line" title="Compare it with the open model" onClick={() => { closeGitHub(); st.compare(address) }}>Compare</button>}
-            </div>
-          )
-        }}
-      </Results>
-      {r.data?.cut && <p class="note">This repository is too big to list completely. To open a model that is missing here, paste its GitHub link.</p>}
-    </>
-  )
-}
-
-const STATE = { open: 'Open', merged: 'Merged', closed: 'Closed', draft: 'Draft' }
-function Pulls({ repo, find }: { repo: gh.RepoItem; find: string }) {
-  const r = useLoad(repo.name + ' pulls', () => gh.pulls(repo.name))
-  return (
-    <Results r={{ ...r, data: r.data?.filter((p) => holds(`#${p.number} ${p.title} ${p.author}`, find)) }} none={find ? 'No pull request like that.' : 'No pull requests yet.'}>
-      {(p) => <button class="row" key={p.number} onClick={() => go({ at: 'pull', repo, pull: p })}><GitPullRequest size={17} class={`pr-${p.state}`} /><span><strong>{p.title}</strong><small>#{p.number} by {p.author}, {STATE[p.state].toLowerCase()}, {ago(p.updated)}</small></span></button>}
-    </Results>
-  )
-}
-
-const KIND = { added: 'New model', removed: 'Removed', changed: 'Changed', renamed: 'Renamed' }
-/** Shows one model of a pull request: new against old, or the only side there is. */
-async function review(repo: string, p: gh.PullItem, base: string, c: gh.ChangeItem) {
-  gh.nameRef(p.head, `#${p.number}`); gh.nameRef(base, `Before #${p.number}`)
-  const next = gh.addressOf({ repo, ref: p.head, path: c.path }), old = gh.addressOf({ repo, ref: base, path: c.from })
-  closeGitHub()
-  if (c.status === 'removed') { await st.openFile(old); return }
-  await st.openFile(next)
-  if (c.status !== 'added' && st.file.value === next) st.compare(old)
-}
-
-function Pull({ page }: { page: Extract<Page, { at: 'pull' }> }) {
-  const { repo, pull } = page
-  const r = useLoad(`${repo.name} ${pull.head}`, () => gh.changesIn(repo.name, pull))
-  return (
-    <>
-      <div class="within"><small>{STATE[pull.state]}, by {pull.author}, {ago(pull.updated)}</small><button class="ghosty line" onClick={() => host.openUrl(`https://github.com/${repo.name}/pull/${pull.number}`)}>View on GitHub</button></div>
-      <div class="list">
-        <Results r={{ error: r.error, data: r.data?.list }} none="This pull request changes no 3D models.">
-          {(c) => <button class="row" key={c.path} onClick={() => review(repo.name, pull, r.data!.base, c)}><Box size={17} /><span><strong>{st.base(c.path)}</strong><small>{KIND[c.status]}{c.status === 'renamed' ? ` from ${c.from}` : c.path.includes('/') ? ` in ${c.path.slice(0, c.path.lastIndexOf('/'))}` : ''}</small></span></button>}
-        </Results>
-      </div>
-    </>
+    <form class="token" onSubmit={(e) => { e.preventDefault(); signIn(token) }}>
+      <p class="about"><button type="button" class="link" onClick={() => host.openUrl(tokenPage(repo.split('/')[0]))}>Make a token on GitHub</button>. Under Repository access choose <b>Only select repositories</b> and pick {repo ? <b>{repo}</b> : 'those you want to see here'}. Then paste it:</p>
+      <input ref={field} type="password" aria-label="GitHub token" autocomplete="off" placeholder="github_pat_…" value={token} onInput={(e) => setToken(e.currentTarget.value)} />
+      {error && <Problem text={error} />}
+      <button class="ghosty wide" disabled={busy || !token.trim()}>{busy ? 'Signing in' : 'Sign in'}</button>
+      {!host.phone && <button type="button" class="ghosty wide" disabled={busy} onClick={() => signIn()}>Use git's sign-in</button>}
+      <p class="about">Facet only reads. The token is kept encrypted on this {host.phone ? 'phone' : 'computer'}.</p>
+    </form>
   )
 }

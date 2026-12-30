@@ -82,8 +82,8 @@ export class Controls {
     const held = this.pad.active
     // Pressing the touchpad makes it a mouse button, which moves the view by itself.
     const ours = this.enabled && !this.down && (held || this.mouse)
-    const step = this.pad.read(ours ? fingers : [])
     const now = performance.now()
+    const step = this.pad.read(ours ? fingers : [], now)
     if (!step) { if (held) this.padLifted(now); return }
     this.padSeen = now
     if (!step.dx && !step.dy && step.zoom === 1) { if (!held) this.padVel = { az: 0, el: 0, t: now }; return }
@@ -92,7 +92,7 @@ export class Controls {
     const px = PAD_PX_PER_MM * this.padSpeed
     const dt = Math.max(1, now - padVel.t) / 1000
     let az = 0, el = 0
-    if (this.turnKeys.some((k) => keys.includes(k))) {
+    if (step.alone || this.turnKeys.some((k) => keys.includes(k))) {
       const k = (px * TURN_PER_HEIGHT) / this.dom.clientHeight
       az = -step.dx * k; el = step.dy * k
       owed.az += az; owed.el += el

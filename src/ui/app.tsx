@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { computed, signal } from '@preact/signals'
 import {
   Blend, Box, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns2, Copy, Crosshair, Eye, FolderOpen, GitBranch, GitCommitHorizontal, Grid3x3, House, History as HistoryIcon, Image as ImageIcon, Layers, Maximize, Moon,
-  Move3d, PanelLeft, PanelRight, RotateCcw, Ruler, Scissors, SlidersHorizontal, SplitSquareHorizontal, Sun, Thermometer, Triangle, X, Zap, CircleAlert, Spline, Expand, ExternalLink, FolderKey, FolderGit2,
+  Move3d, PanelLeft, PanelRight, RotateCcw, Ruler, Scissors, SlidersHorizontal, SplitSquareHorizontal, Sun, Thermometer, Triangle, X, Zap, CircleAlert, Spline, Expand, ExternalLink, FolderKey, Link2,
 } from 'lucide-preact'
 import * as st from '../store'
 import { set, settings } from '../store'
@@ -11,11 +11,15 @@ import { noiseFloor } from '../engine/diff'
 import { HOME, Viewer, type Mode, type Shade } from '../view/viewer'
 import { Overlay, kindName, points } from './overlay'
 import { ago, bytes, Checks, int, num, Seg, Slider, Tip, Toggle } from './bits'
-import { GitHubWindow, back as githubBack, openGitHub, pages as githubPages } from './github'
+import { Account, askToken, browsing, closeLink, linking, LinkWindow, openLink, start } from './github'
 import { goFind, TreePanel } from './tree'
+import { closeMatch, Match } from './match'
+import { isLocal } from '../files'
+import { reread } from '../shelf'
 import { Grip, panelWidths } from './grip'
 import type { Panel } from './place'
-import { onGitHub, placeOf } from '../github'
+import { onGitHub, placeOf, refName } from '../github'
+import { inZip, labelOf } from '../archive'
 import { thumbs } from '../thumbs'
 import type { Facts } from '../workers/thumbs'
 
@@ -32,25 +36,26 @@ const SHADES: [Shade, string][] = [['original', 'Original'], ['studio', 'Studio'
 
 const small = signal(st.SMALL.matches)
 st.SMALL.addEventListener('change', () => { small.value = st.SMALL.matches; if (small.value) st.panel.value = { ...st.panel.value, view: false, tree: false } })
-/** Windows without room for the picture and three panels: the repository and the view settings take turns. */
-const NARROW = matchMedia('(max-width: 1100px)')
-const makeRoom = () => { if (NARROW.matches && st.panel.value.view && st.panel.value.tree) st.panel.value = { ...st.panel.value, view: false } }
-NARROW.addEventListener('change', makeRoom)
+const makeRoom = () => { if (st.NARROW.matches && st.panel.value.view && st.panel.value.tree) st.panel.value = { ...st.panel.value, view: false } }
+st.NARROW.addEventListener('change', makeRoom)
 makeRoom()
 
-/** The panels to show. A small screen has room for one, the last one asked for. */
+/** The panels to show. On a small screen the repository lies over the picture, and below it there is room for one, the last one asked for. */
 const shown = computed<st.Panels>(() => {
   const p = st.panel.value, has = !!st.model.value
-  const tree = has && p.tree && !!st.tree.value, view = has && p.view
-  return { tree, view, history: has && p.history && !(small.value && (view || tree)) }
+  const tree = p.tree && hasTree(), { view } = p
+  return { tree, view, history: p.history && !(small.value && (view || !has)) }
 })
+/** Beside a file that is in no repository, the panel shows only when it is asked for. */
+function hasTree() { return !!st.tree.value || !!st.opening.value || !st.file.value || browsing.value || small.value }
 
 /** What the Back gesture and Esc close, from the front layer to the back. */
 function closeTop(): (() => void) | null {
-  if (githubPages.value) return githubBack
+  if (linking.value) return closeLink
+  if (st.choosing.value) return closeMatch
+  if (small.value && shown.value.tree) return browsing.value && st.tree.value ? () => { browsing.value = false } : () => toggle('tree')
   if (st.tool.value !== 'none') return measure
   if (small.value && shown.value.view) return () => toggle('view')
-  if (small.value && shown.value.tree) return () => toggle('tree')
   if (st.comparing.value) return st.stopCompare
   return null
 }
@@ -69,11 +74,11 @@ export function App() {
       setUp(true)
     } catch { setErr(host.phone ? 'This phone could not start WebGL 2, which Facet needs to draw. Updating Android System WebView may fix it.' : 'This computer could not start WebGL 2, which Facet needs to draw. Updating the graphics driver usually fixes it.'); host.shown(); return }
     host.onTouchpad?.((fingers, keys) => st.viewer.controls.touchpad(fingers, keys))
-    host.onFile((f) => st.openFile(f))
+    host.onFile((f) => { if (f) st.open(f); else start() })
     host.onChanged((f) => { if (f === st.file.value) st.openFile(f, true) })
     host.phone?.onBack(() => closeTop()?.())
     host.phone?.onError((t) => st.say(t, true))
-    host.ready().then((r) => { if (r.file) st.openFile(r.file) })
+    host.ready().then((r) => { if (r.file) st.open(r.file); else if (!r.waiting) start() })
     const over = (e: DragEvent) => { e.preventDefault(); setDrag(true) }
     const drop = (e: DragEvent) => {
       e.preventDefault(); setDrag(false)
@@ -81,13 +86,14 @@ export function App() {
       if (!f) return
       const p = host.pathOf(f)
       // Dropping with Ctrl held compares with the open model instead of replacing it.
-      if (e.ctrlKey && st.file.value) st.compare(p, st.WORK, { fresh: true }); else st.openFile(p)
+      if (e.ctrlKey && st.file.value) st.compareWith(p); else st.open(p)
     }
     const out = (e: DragEvent) => { if (!e.relatedTarget) setDrag(false) }
     addEventListener('dragover', over); addEventListener('drop', drop); addEventListener('dragleave', out)
     addEventListener('keydown', keys); addEventListener('keyup', keyUp)
     addEventListener('blur', () => hold(false))
     addEventListener('focus', st.refreshTree)
+    addEventListener('storage', reread)
   }, [])
   const closes = !!closeTop()
   useEffect(() => { host.phone?.handlesBack(closes) }, [closes])
@@ -97,18 +103,19 @@ export function App() {
   const p = shown.value
   const open = (['tree', 'view', 'history'] as Panel[]).filter((k) => p[k])
   return (
-    <div style={panelWidths(open)} class={`app ${has && st.comparing.value ? 'comparing' : ''} ${p.tree || p.history || p.view ? 'with-panel' : ''}`}>
+    <div style={panelWidths(open)} class={`app ${has && st.comparing.value ? 'comparing' : ''} ${p.history || p.view ? 'with-panel' : ''}`}>
       <Title />
-      {p.tree && <TreePanel />}
+      {p.tree && small.value && <div class="shade" onClick={() => toggle('tree')} />}
+      {p.tree && <TreePanel pick={pickFile} />}
       <main>
         <canvas ref={canvas} />
         <div class="stage" ref={stage} />
-        {up && has && <Overlay />}
-        {has && <Rail />}
+        {up && <Overlay />}
+        {up && <Rail />}
         {has && st.comparing.value && <CompareBar />}
-        {has && <Dock />}
+        {up && <Dock />}
         {has && <div class={s.section !== 'off' ? 'cut-open' : ''}><Corner /></div>}
-        {!has && !st.busy.value && !err && <Empty />}
+        {!has && !st.busy.value && !err && <Hint />}
         {err && <div class="empty"><CircleAlert size={28} /><p>{err}</p></div>}
         {st.busy.value && <div class="busy" role="status"><span>{st.busy.value.text}</span><i style={{ '--p': st.busy.value.p }} class={st.busy.value.p ? '' : 'run'} /></div>}
         {st.toast.value && <div class={`toast ${st.toast.value.bad ? 'bad' : ''}`} role="alert">{st.toast.value.bad && <CircleAlert size={16} />}{st.toast.value.text}<button aria-label="Dismiss" onClick={() => { st.toast.value = null }}><X size={14} /></button></div>}
@@ -117,7 +124,8 @@ export function App() {
       {p.view && <ViewPanel />}
       {p.history && <HistoryPanel />}
       {!small.value && open.map((k) => <Grip key={k} panel={k} open={open} />)}
-      <GitHubWindow />
+      <Match />
+      <LinkWindow />
     </div>
   )
 }
@@ -129,17 +137,20 @@ function keyUp(e: KeyboardEvent) {
   if (e.key === 'Alt' && settings.value.turnKeys.includes('alt')) e.preventDefault()
 }
 const letter = (e: KeyboardEvent) => (e.key.length === 1 && e.key > '~' && /^(Key|Digit)/.test(e.code) ? e.code.slice(-1) : e.key).toLowerCase()
+/** Keys that do nothing while no model is open. */
+const NEEDS_MODEL = ['m', 'n', 'p', 'arrowdown', 'arrowup', 'arrowleft', 'arrowright']
 function keys(e: KeyboardEvent) {
   const t = e.target as HTMLElement
   if (e.ctrlKey && letter(e) === 'o') { e.preventDefault(); pickFile(); return }
-  if (e.ctrlKey && e.shiftKey && letter(e) === 'c') { e.preventDefault(); st.snapshot(true, 1); return }
+  if (e.ctrlKey && e.shiftKey && letter(e) === 'c') { e.preventDefault(); if (st.model.value) st.snapshot(true, 1); return }
   if (e.key === 'F11') { host.fullscreen(); return }
-  if (githubPages.value) { if (e.key === 'Escape') githubBack(); return }
-  if (e.ctrlKey && letter(e) === 'f') { e.preventDefault(); if (st.model.value && st.tree.value) { if (!shown.value.tree) toggle('tree'); goFind() } return }
-  if (e.ctrlKey || e.metaKey || e.altKey || !st.model.value) return
+  if (linking.value) { if (e.key === 'Escape') closeLink(); return }
+  if (st.choosing.value) { if (e.key === 'Escape') closeMatch(); return }
+  if (e.ctrlKey && letter(e) === 'f') { e.preventDefault(); if (st.tree.value) { if (!shown.value.tree) toggle('tree'); goFind() } return }
+  if (e.ctrlKey || e.metaKey || e.altKey) return
   const kind = t.tagName === 'INPUT' ? (t as HTMLInputElement).type : ''
-  // What is typed into the search is not a shortcut.
-  if (kind === 'search') return
+  // What is typed into a field is not a shortcut.
+  if (['search', 'text', 'password'].includes(kind)) return
   const range = kind === 'range'
   if (range && e.key.startsWith('Arrow')) return
   const s = settings.value, k = letter(e)
@@ -154,15 +165,16 @@ function keys(e: KeyboardEvent) {
     escape: () => closeTop()?.(),
     home: () => st.viewer.frame(false, HOME),
   }
+  if (!st.model.value && NEEDS_MODEL.includes(k)) return
   if (act[k]) { e.preventDefault(); act[k]() }
 }
-const pickFile = async () => { try { const f = await host.open(); if (f) st.openFile(f) } catch (e) { st.say((e as Error).message, true) } }
-const pickOther = async () => { const f = await host.open(); if (f) st.compare(f, st.WORK, { fresh: true }) }
+const pickFile = async () => { try { const f = await host.open(); if (f) await st.open(f) } catch (e) { st.say((e as Error).message, true) } }
+const pickOther = async () => { try { const f = await host.open(); if (f) await st.compareWith(f) } catch (e) { st.say((e as Error).message, true) } }
 function toggle(k: keyof st.Panels) {
-  if (k === 'tree' && !st.tree.value) return
   const p = st.panel.value, on = !shown.value[k]
+  browsing.value = k === 'tree' && on && !hasTree()
   if (small.value) st.panel.value = { history: k === 'history' ? on : p.history, view: k === 'view' && on, tree: k === 'tree' && on }
-  else if (NARROW.matches && on && k !== 'history') st.panel.value = { ...p, view: k === 'view', tree: k === 'tree' }
+  else if (st.NARROW.matches && on && k !== 'history') st.panel.value = { ...p, view: k === 'view', tree: k === 'tree' }
   else st.panel.value = { ...p, [k]: on }
 }
 const measure = () => { const on = st.tool.value === 'measure'; st.tool.value = on ? 'none' : 'measure'; points.value = [] }
@@ -190,35 +202,38 @@ function Title() {
   return (
     <header>
       <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2 21 7v10l-9 5-9-5V7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M12 12v10l9-5V7z" fill="var(--add)" /><path d="M12 12 3 7v10l9 5z" fill="var(--del)" /></svg></span>
-      {st.tree.value && <button class={`ico ${p.tree ? 'on' : ''}`} aria-pressed={p.tree} aria-label="Models in this repository" title="Models in this repository (T)" onClick={() => toggle('tree')}><PanelLeft size={16} /></button>}
-      <button class="ghosty" onClick={pickFile} title="Open a model (Ctrl+O)"><FolderOpen size={15} /><span>Open</span></button>
-      <button class="ghosty" onClick={openGitHub} title="Open a model from GitHub"><FolderGit2 size={15} /><span>GitHub</span></button>
+      <button class={`ico ${p.tree ? 'on' : ''}`} aria-pressed={p.tree} aria-label="Repository" title="Repository (T)" onClick={() => toggle('tree')}><PanelLeft size={16} /></button>
+      {!small.value && <><button class="ghosty" onClick={pickFile} title="Open a model (Ctrl+O)"><FolderOpen size={15} /><span>Open</span></button>
+      <button class="ghosty" onClick={openLink} title="Open a repository on GitHub by its name or a link"><Link2 size={15} /><span>Repo link</span></button></>}
       <div class="crumb">
         {f && <><strong title={f}>{st.base(f)}</strong>
           {r?.ok && <span class="branch"><GitBranch size={13} />{r.branch}</span>}
-          {st.dirty.value && <span class="dirty">Uncommitted changes</span>}</>}
+          {st.dirty.value && <span class="dirty">Uncommitted changes</span>}
+          {small.value && <Whence />}</>}
       </div>
       <nav>
         {st.siblings.value.length > 1 && <span class="folder"><button aria-label="Previous model in this folder" title="Previous model in this folder (←)" onClick={() => st.step(-1)}><ChevronLeft size={16} /></button>{st.siblings.value.indexOf(f!) + 1} of {st.siblings.value.length}<button aria-label="Next model in this folder" title="Next model in this folder (→)" onClick={() => st.step(1)}><ChevronRight size={16} /></button></span>}
         <button class="ico theme" aria-label={s.dark ? 'Light theme' : 'Dark theme'} title={s.dark ? 'Light theme' : 'Dark theme'} onClick={() => set({ dark: !s.dark })}>{s.dark ? <Sun size={16} /> : <Moon size={16} />}</button>
-        {f && <><button class={`ico ${p.view ? 'on' : ''}`} aria-pressed={p.view} aria-label="View settings" title="View settings (V)" onClick={() => toggle('view')}><SlidersHorizontal size={16} /></button>
-          <button class={`ico ${p.history ? 'on' : ''}`} aria-pressed={p.history} aria-label="History" title="History (H)" onClick={() => toggle('history')}><PanelRight size={16} /></button></>}
+        <button class={`ico ${p.view ? 'on' : ''}`} aria-pressed={p.view} aria-label="Settings" title="Settings (V)" onClick={() => toggle('view')}><SlidersHorizontal size={16} /></button>
+          <button class={`ico ${p.history ? 'on' : ''}`} aria-pressed={p.history} aria-label="History" title="History (H)" disabled={small.value && !f} onClick={() => toggle('history')}><PanelRight size={16} /></button>
       </nav>
     </header>
   )
 }
 
-function Empty() {
-  return (
-    <div class="empty">
-      <svg viewBox="0 0 120 120" width="112" height="112" aria-hidden="true"><path d="M60 12 102 36v48L60 108 18 84V36z" class="e0" /><path d="M60 60v48l42-24V36z" class="e1" /><path d="M60 60 18 36v48l42 24z" class="e2" /><path d="M18 36 60 60l42-24M60 60v48" class="e0" /></svg>
-      <h1>Open a 3D model</h1>
-      <p>{host.phone ? 'Choose a file, or tap one in your file manager.' : 'Drop a file here, or choose one.'} If it lives in a git repository, its history appears beside it.</p>
-      <button class="primary" onClick={pickFile}>Choose a file</button>
-      <button class="ghosty line" onClick={openGitHub}><FolderGit2 size={15} />Open from GitHub</button>
-      <small>STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF, WRL</small>
-    </div>
-  )
+/** Under the name on a small screen: the two versions that are compared, or where the model is from. */
+function Whence() {
+  if (st.comparing.value) return <small class="pair"><em class="old">{st.sideName(st.oldId.value!)}</em><ChevronRight size={12} /><em class="new">{st.sideName(st.newId.value)}</em></small>
+  const f = st.file.value!, r = st.repo.value
+  const from = inZip(f) ? labelOf(f) : onGitHub(f) ? `${placeOf(f).repo.split('/')[1]}, ${refName(placeOf(f).ref)}` : r?.ok ? r.branch : ''
+  return from ? <small>{from}</small> : null
+}
+
+/** What to do next while no model is open. */
+function Hint() {
+  const way = st.opening.value
+  if (way) return way.error ? null : <p class="hint-next">Opening {way.name}</p>
+  return <p class="hint-next">{st.tree.value ? 'Choose a model from the list' : host.phone ? 'Open a repository or a file from the panel' : 'Open a repository from the panel, or drop a file here'}</p>
 }
 
 function Rail() {
@@ -235,9 +250,9 @@ function Rail() {
       <Tip t="Dimensions" k="B" on={s.bounds} click={() => set({ bounds: !s.bounds })}><Move3d size={18} /></Tip>
       <hr />
       <Tip t="Cut open" k="X" on={s.section !== 'off'} click={() => set({ section: s.section === 'off' ? 'x' : 'off' })}><Scissors size={18} /></Tip>
-      <Tip t="Measure" k="M" on={st.tool.value === 'measure'} click={measure}><Ruler size={18} /></Tip>
-      <Tip t="Save picture" click={() => st.snapshot(false)}><Camera size={18} /></Tip>
-      <Tip t="Copy picture" k="Ctrl Shift C" click={() => st.snapshot(true, 1)}><Copy size={18} /></Tip>
+      <Tip t="Measure" k="M" on={st.tool.value === 'measure'} off={!st.model.value} click={measure}><Ruler size={18} /></Tip>
+      <Tip t="Save picture" off={!st.model.value} click={() => st.snapshot(false)}><Camera size={18} /></Tip>
+      <Tip t="Copy picture" k="Ctrl Shift C" off={!st.model.value} click={() => st.snapshot(true, 1)}><Copy size={18} /></Tip>
       {host.phone && <Tip t="Full screen" click={() => host.fullscreen()}><Expand size={18} /></Tip>}
     </div>
   )
@@ -247,7 +262,7 @@ function Shades() {
   const s = settings.value
   return (
     <div class="bar shades" role="radiogroup" aria-label="Shading">
-      {SHADES.filter(([k]) => k !== 'original' || st.model.value!.scene).map(([k, n]) => <button role="radio" aria-checked={s.shade === k} onClick={() => setShade(k)}><i class={`ball b-${k}`} />{n}</button>)}
+      {SHADES.filter(([k]) => k !== 'original' || st.model.value?.scene).map(([k, n]) => <button role="radio" aria-checked={s.shade === k} onClick={() => setShade(k)}><i class={`ball b-${k}`} />{n}</button>)}
     </div>
   )
 }
@@ -388,7 +403,7 @@ function HistoryPanel() {
       <div class="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'history'} onClick={() => setTab('history')}>History{l.length > 0 && <small>{l.length}{st.truncated.value ? '+' : ''}</small>}</button>
         <button role="tab" aria-selected={tab === 'changes'} disabled={!cmp} onClick={() => setTab('changes')}>Changes{cmp && <small>{regs.length}</small>}</button>
-        <button class="other" title="Compare with a file on disk" onClick={pickOther}><FolderOpen size={14} />Compare with</button>
+        <button class="other" disabled={!st.model.value} title="Compare with a file on disk" onClick={pickOther}><FolderOpen size={14} />Compare with</button>
       </div>
       {tab === 'changes' ? (
         <div class="list places">
@@ -401,13 +416,16 @@ function HistoryPanel() {
         </div>
       ) : (
         <div class="list">
-          {!r && <p class="note">Looking for git history</p>}
+          {!r && <p class="note">{st.file.value ? 'Looking for git history' : 'The history of a model shows here once one is open.'}</p>}
           {r && !r.ok && <div class="note"><HistoryIcon size={22} />{{
             'no-repo': <p>This file is not in a git repository, so it has no history to show. You can still compare it with another file.</p>,
             'no-git': <p>Git is not installed, or is not on your PATH. Install Git for Windows to see this file's history.</p>,
             'no-access': <><p>Android has not let Facet read the folders around this model. Allow it to see the model's git history, its textures and the other models beside it.</p><button class="ghosty line" onClick={() => host.phone!.askFileAccess()}><FolderKey size={15} />Allow file access</button></>,
             copy: <p>Another app handed over a copy of this model, so its folder and history are not known. Open it with Choose a file, or from the phone's own file manager.</p>,
             unsafe: <p>Git does not trust this folder because another user owns it. Run <code>git config --global --add safe.directory</code> with its path, then reopen the file.</p>,
+            zip: <p>A model in a zip has no history of its own. Use Compare with to see it beside another file.</p>,
+            'signed-out': <><p>GitHub shows the history of a file only after a sign-in.</p><button class="ghosty line" onClick={() => askToken(st.slug.value ?? '')}>Add a token</button></>,
+            failed: <p>{r.detail}</p>,
           }[r.reason!]}</div>}
           {r?.ok && !l.length && <div class="note"><GitCommitHorizontal size={22} /><p>{r.tracked === false ? 'This file has not been committed yet. Its versions will show here once it is.' : 'No commits have changed this file yet.'}</p></div>}
           {l.length > 0 && <Work />}
@@ -476,13 +494,14 @@ function ViewPanel() {
   const [warm, setWarm] = useState(false)
   useEffect(() => { host.settings().then((x) => setWarm(x.keepWarm)) }, [])
   const T = (k: keyof typeof s, label: string, hint?: string) => <Toggle label={label} hint={hint} on={s[k] as boolean} set={(v) => set({ [k]: v } as any)} />
-  const f = st.file.value!, remote = onGitHub(f), r = st.repo.value
-  const web = remote ? page(placeOf(f)) : r?.ok && r.web && st.revisions.value[0] ? page({ repo: r.web.slice('https://github.com/'.length), ref: st.revisions.value[0].hash, path: r.rel }) : null
+  const f = st.file.value, remote = !f || !isLocal(f), r = st.repo.value
+  const web = f && onGitHub(f) ? page(placeOf(f)) : r?.ok && r.web && st.revisions.value[0] ? page({ repo: r.web.slice('https://github.com/'.length), ref: st.revisions.value[0].hash, path: r.rel }) : null
   const is = (l: object) => Object.entries(l).every(([k, v]) => (s as any)[k] === v)
   return (
     <aside class="view">
-      <div class="tabs"><b>View</b><button class="other" onClick={() => { set({ ...st.DEFAULTS, tol: s.tol, range: s.range, dark: s.dark, mode: s.mode }) }}><RotateCcw size={13} />Reset</button></div>
+      <div class="tabs"><b>Settings</b><button class="other" onClick={() => { set({ ...st.DEFAULTS, tol: s.tol, range: s.range, dark: s.dark, mode: s.mode }) }}><RotateCcw size={13} />Reset</button></div>
       <div class="list">
+        <section><h3>GitHub</h3><Account /></section>
         <section><h3>Look</h3>
           <Seg value={is(st.CLEAN) ? 'clean' : is(st.DETAILED) ? 'detailed' : 'own'} items={[['clean', 'Clean'], ['detailed', 'Detailed']]} on={(v) => set(v === 'clean' ? st.CLEAN : st.DETAILED)} />
           <p class="about">Clean is the fastest and shows changes only. Detailed adds shadows, corner shading and markers.</p>
@@ -513,10 +532,10 @@ function ViewPanel() {
           <Slider label="Field of view" value={s.fov} min={10} max={90} step={1} reset={32} show={(v) => `${v}°`} on={(v) => { const c = st.viewer.controls; c.dist *= Math.tan((s.fov * Math.PI) / 360) / Math.tan((v * Math.PI) / 360); set({ fov: v }) }} />
           {T('ortho', 'Orthographic')}{T('inertia', 'Keep turning after release', 'The view glides to a stop when you let go of the mouse')}{T('grid', 'Grid')}
           <Seg label="Backdrop" value={s.bg} items={[['auto', 'Theme'], ['black', 'Black'], ['white', 'White'], ['blueprint', 'Blue']]} on={(v) => set({ bg: v })} />
-          <Seg label="Up axis" value={st.model.value!.up} items={[['y', 'Y'], ['z', 'Z']]} on={(v) => { const m = st.model.value!; m.up = v; st.model.value = { ...m }; st.viewer.b!.model.up = v; const o = st.oldModel.value, d = st.diff.value; st.viewer.setModel(st.model.value, false); if (o && d) { o.up = v; st.viewer.setDiff(o, d) } }} />
+          {st.model.value && <Seg label="Up axis" value={st.model.value.up} items={[['y', 'Y'], ['z', 'Z']]} on={(v) => { const m = st.model.value!; m.up = v; st.model.value = { ...m }; st.viewer.b!.model.up = v; const o = st.oldModel.value, d = st.diff.value; st.viewer.setModel(st.model.value, false); if (o && d) { o.up = v; st.viewer.setDiff(o, d) } }} />}
         </section>
         {!host.phone && <section><h3>Trackpad</h3>
-          <p class="about">Two fingers move the view and pinch to zoom. Hold a key to turn it instead.</p>
+          <p class="about">Two fingers move the view and pinch to zoom. Lift one of them, or hold a key, to turn it instead.</p>
           <Checks label="Turn while holding" value={s.turnKeys} items={[['shift', 'Shift'], ['ctrl', 'Ctrl'], ['alt', 'Alt']]} on={(v) => set({ turnKeys: v })} />
           <Slider label="Speed" value={s.padSpeed} min={0.25} max={4} log reset={1} show={(v) => `${v.toFixed(2)}×`} on={(v) => set({ padSpeed: v })} />
         </section>}

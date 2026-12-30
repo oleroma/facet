@@ -216,6 +216,13 @@ export class Viewer {
     this.apply(this.settings)
   }
 
+  /** Shows the stage without a model. */
+  showEmpty() {
+    this.measure()
+    this.frame(true)
+    this.apply(this.settings)
+  }
+
   private measure() {
     const bb = this.box
     bb.min.setScalar(Infinity); bb.max.setScalar(-Infinity)
@@ -302,7 +309,7 @@ export class Viewer {
     ;(this.ground.material as ShadowMaterial).opacity = s.dark ? 0.42 : 0.22
     this.key.castShadow = s.shadow && s.shade !== 'xray'
     this.key.intensity = 1.7 * s.light
-    if (this.bounds) this.bounds.mesh.visible = s.bounds
+    if (this.bounds) this.bounds.mesh.visible = s.bounds && !!this.b
     this.bgColors = s.bg === 'black' ? ['#000', '#000'] : s.bg === 'white' ? ['#fff', '#fff'] : s.bg === 'blueprint' ? ['#1c4b82', '#0f2d54'] : s.dark ? ['#30343b', '#16181b'] : ['#fbfbfc', '#d9dce1']
     this.applyEnv()
     this.scene.environmentIntensity = 0.62 * s.light
