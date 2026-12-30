@@ -450,15 +450,6 @@ impl State {
             self.thumbs.forget();
         }
     }
-    /// Asks for the picture of a model in a zip.
-    pub fn want_model(&mut self, address: &str) {
-        let (a, smooth) = (address.to_string(), self.look().smooth);
-        self.thumbs.ask(address.into(), move |lib| {
-            let now = lib.archives.version(&a)?;
-            let root = facet_library::archive::root_of(&facet_library::archive::zip_place(&a).0);
-            Ok(Job::new(root, now, Against::Nothing, smooth))
-        });
-    }
 }
 
 /// How many places a version changed, or that there are more than are counted.

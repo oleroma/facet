@@ -175,26 +175,6 @@ impl Archives {
         Ok((data, id_of(&source, e)))
     }
 
-    /// What a picture of a model in a zip needs to know.
-    pub fn version(&self, address: &str) -> Res<Revision> {
-        let (source, path) = zip_place(address);
-        let list = self.list(&source);
-        let e = list.iter().find(|e| e.path == path).ok_or_else(|| format!("That is not in {}", file_of(address)))?;
-        Ok(Revision {
-            hash: path.clone(),
-            blob: id_of(&source, e),
-            size: e.size,
-            path,
-            status: Status::Added,
-            author: String::new(),
-            date: String::new(),
-            subject: String::new(),
-            body: String::new(),
-            refs: vec![],
-            from: None,
-        })
-    }
-
     pub(crate) fn read(&self, address: &str) -> Res<File> {
         let (_, path) = zip_place(address);
         let (data, id) = self.content(address, |e| e.path == path)?;
@@ -210,7 +190,7 @@ impl Archives {
     }
     pub(crate) fn models(&self, address: &str) -> Res<RepoModels> {
         let (source, _) = zip_place(address);
-        Ok(RepoModels { root: root_of(&source), paths: model_paths(&self.list(&source)), cut: false })
+        Ok(RepoModels { root: root_of(&source), paths: model_paths(&self.list(&source)), cut: false, head: None })
     }
     pub(crate) fn folder(&self, address: &str) -> Res<Vec<String>> {
         let (_, path) = zip_place(address);

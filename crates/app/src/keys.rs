@@ -1,7 +1,8 @@
 //! What the keyboard does.
 
+use crate::column::{Choosing, Hand};
 use crate::place::Panel;
-use crate::state::{Capture, State};
+use crate::state::{Capture, RightTab, State};
 use crate::ui::{COMPARE_KEYS, cut, home, pick_file};
 use rune::{Key, KeyEvent, Tx};
 
@@ -19,9 +20,8 @@ fn letter(e: &KeyEvent, tx: &Tx) -> Option<char> {
 /// What lies on top of the picture, and closes first.
 enum Top {
     Link,
-    Choice,
-    Branches,
-    Repositories,
+    /// The commits to choose from, or the repositories.
+    Choice(Hand),
     Measure,
     Panel(Panel),
     Compare,
@@ -30,11 +30,14 @@ enum Top {
 impl State {
     fn top(&self) -> Option<Top> {
         let (small, shown) = (self.small(), self.shown());
+        let choosing = |hand| {
+            let c = self.column(hand);
+            c.choosing != Choosing::Nothing && c.tree.is_some()
+        };
         [
-            (self.hub.linking, Top::Link),
-            (self.choosing.is_some(), Top::Choice),
-            (self.hub.branching, Top::Branches),
-            (small && shown.tree && self.hub.browsing && self.tree.is_some(), Top::Repositories),
+            (self.hub.linking.is_some(), Top::Link),
+            (shown.tree && choosing(Hand::Left), Top::Choice(Hand::Left)),
+            (shown.history && self.right_tab == RightTab::Files && choosing(Hand::Right), Top::Choice(Hand::Right)),
             (small && shown.tree, Top::Panel(Panel::Tree)),
             (self.measuring, Top::Measure),
             (small && shown.view, Top::Panel(Panel::View)),
@@ -50,10 +53,8 @@ impl State {
     pub fn close_top(&mut self) -> bool {
         match self.top() {
             None => return false,
-            Some(Top::Link) => self.hub.linking = false,
-            Some(Top::Choice) => self.choosing = None,
-            Some(Top::Branches) => self.hub.branching = false,
-            Some(Top::Repositories) => self.hub.browsing = false,
+            Some(Top::Link) => self.hub.linking = None,
+            Some(Top::Choice(hand)) => self.column_mut(hand).choosing = Choosing::Nothing,
             Some(Top::Measure) => self.measure(),
             Some(Top::Panel(p)) => self.toggle(p),
             Some(Top::Compare) => self.stop_compare(),
@@ -69,11 +70,11 @@ pub fn press(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         match k {
             Some('o') => pick_file(s, tx),
             Some('c') if m.shift => s.take_picture(Capture::Copy),
-            Some('f') if s.tree.is_some() && !s.hub.linking && s.choosing.is_none() => {
+            Some('f') if s.left.tree.is_some() && s.hub.linking.is_none() => {
                 if !s.shown().tree {
                     s.toggle(Panel::Tree);
                 }
-                s.go_find(tx);
+                s.go_find(Hand::Left, tx);
             }
             _ => return false,
         }
@@ -86,7 +87,7 @@ pub fn press(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         Key::Escape => return s.close_top(),
-        _ if s.hub.linking || s.choosing.is_some() || m.alt => return false,
+        _ if s.hub.linking.is_some() || m.alt => return false,
         Key::Home => home(s),
         Key::Left if s.model.is_some() => s.step(-1),
         Key::Right if s.model.is_some() => s.step(1),

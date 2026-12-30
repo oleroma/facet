@@ -1,6 +1,6 @@
 //! The folders of a repository that lead to models, for the panel on the left, and finding models by name.
 
-use crate::{archive, github};
+use crate::{archive, commit, github};
 use std::cmp::Ordering;
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -116,6 +116,9 @@ pub fn repo_name(root: &str) -> String {
     if archive::in_zip(root) {
         return archive::file_of(root);
     }
+    if commit::in_commit(root) {
+        return repo_name(&commit::place_of(root).root);
+    }
     if github::on_github(root) {
         return name_of(&github::place_of(root).repo).into();
     }
@@ -132,17 +135,6 @@ fn without_ending(name: &str) -> &str {
     name.rfind('.').map_or(name, |i| &name[..i])
 }
 
-/// A model's name without its ending and its number: bracket for bracket-v2.stl.
-fn stem(path: &str) -> String {
-    let name = without_ending(name_of(path)).to_lowercase();
-    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    if bare.len() == name.len() {
-        return name;
-    }
-    let bare = bare.strip_suffix('v').unwrap_or(bare);
-    bare.trim_end_matches(|c: char| c.is_whitespace() || "._-".contains(c)).into()
-}
-
 /// bracket.stl and bracket-v2.stl are versions of one model; part-1.stl and part-2.stl need not be.
 pub fn related(a: &str, b: &str) -> bool {
     let (x, y) = (without_ending(name_of(a)).to_lowercase(), without_ending(name_of(b)).to_lowercase());
@@ -156,27 +148,15 @@ pub fn related(a: &str, b: &str) -> bool {
     }
 }
 
-/// Which model in a zip is the open one.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Match {
-    /// Only when its name leaves no doubt.
-    pub sure: Option<String>,
-    /// The ones to choose from, best first.
-    pub close: Vec<String>,
-}
-
-pub fn match_in(paths: &[String], path: &str) -> Match {
+/// The path that stands for the same model as `path`, if its name leaves no doubt.
+pub fn match_in(paths: &[String], path: &str) -> Option<String> {
     let name = name_of(path).to_lowercase();
-    let mut named: Vec<String> = paths.iter().filter(|p| name_of(p).to_lowercase() == name).cloned().collect();
+    let mut named: Vec<&String> = paths.iter().filter(|p| name_of(p).to_lowercase() == name).collect();
     named.sort_by_key(|p| std::cmp::Reverse(shared_folders(p, path)));
-    match &named[..] {
-        [] => {
-            let mut close: Vec<String> = paths.iter().filter(|p| related(p, path) || stem(p) == stem(path)).cloned().collect();
-            close.sort_by_key(|p| crate::ending(p) != crate::ending(path));
-            Match { sure: None, close }
-        }
-        [a, b, ..] if shared_folders(a, path) == shared_folders(b, path) => Match { sure: None, close: named },
-        [a, ..] => Match { sure: Some(a.clone()), close: named },
+    match named[..] {
+        [a, b, ..] if shared_folders(a, path) == shared_folders(b, path) => None,
+        [a, ..] => Some(a.clone()),
+        [] => None,
     }
 }
 

@@ -276,3 +276,41 @@ fn tells_which_models_are_new_and_which_have_changed() {
     assert_eq!(changes().get("é b/edited.STL"), Some(&Fresh::Changed));
     assert!(!Path::new(&r.at("ran")).exists());
 }
+
+#[test]
+fn shows_a_whole_repository_at_an_old_commit_without_checking_it_out() {
+    let r = Repository::new();
+    r.put("a.stl", "one");
+    r.put("gone.stl", "gone");
+    r.put("same.stl", "same");
+    r.commit("first");
+    let first = r.run(&["rev-parse", "HEAD"]);
+    r.put("a.stl", "two");
+    fs::remove_file(r.at("gone.stl")).unwrap();
+    r.put("later.stl", "later");
+    r.commit("second");
+    r.run(&["branch", "side", &first]);
+    r.put("a.stl", "three");
+
+    let git = GitProgram::default();
+    let root = r.name("");
+    let root = root.trim_end_matches('/');
+    let places = git.places(root).unwrap();
+    assert_eq!(places.branches.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["main", "side"]);
+    assert_eq!(places.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["second", "first"]);
+    assert_eq!(places.branches[1].at, first);
+    let head = git.models(&r.name("a.stl")).unwrap().unwrap().head.unwrap();
+    assert_eq!((head.branch.as_str(), &head.commit), ("main", &places.commits[0].hash));
+
+    assert_eq!(git.models_at(root, &first).unwrap(), ["a.stl", "gone.stl", "same.stl"]);
+    let differ: Vec<_> = git.changes_since(root, &first).unwrap().into_iter().collect();
+    assert_eq!(differ, [("a.stl".to_string(), Fresh::Changed), ("gone.stl".into(), Fresh::Gone)]);
+    let h = git.history_at(root, &first, "a.stl");
+    assert_eq!(h.revisions.iter().map(|r| r.subject.as_str()).collect::<Vec<_>>(), ["first"]);
+    assert!(git.models_at(root, "--output=x").is_err());
+
+    let address = tree::address_in(&commit::root_of(root, &first), "a.stl");
+    assert_eq!(commit::place_of(&address), commit::Place { commit: first, root: root.into(), path: "a.stl".into() });
+    assert!(!is_local(&address));
+    assert_eq!(fs::read_to_string(r.at("a.stl")).unwrap(), "three");
+}

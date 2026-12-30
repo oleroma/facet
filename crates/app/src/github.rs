@@ -1,9 +1,10 @@
 //! GitHub: signing in, the repositories to choose from, and the lists of what is in one.
 
+use crate::column::{Choosing, Hand};
 use crate::place::Panel;
 use crate::state::{Side, State, Tab};
-use facet_library::Status;
 use facet_library::github::{self, Bundle, GitHub, Link, Place, Problem, Pull, PullModel, PullModels, Reach, RepoItem, address_of, read_link};
+use facet_library::{Library, Places, Status};
 use facet_view::Entry;
 use rune::{TextEdit, Tx};
 use std::collections::HashMap;
@@ -26,19 +27,14 @@ pub struct Task {
 
 #[derive(Default)]
 pub struct Hub {
-    /// Whether the panel on the left shows the repositories to choose from.
-    pub browsing: bool,
-    /// Whether the branches to choose from show instead of the models.
-    pub branching: bool,
     /// What the sign-in reaches, or nothing without one. Unknown at first.
     pub signed_in: Option<Option<Reach>>,
     /// The repositories that the sign-in is for.
     pub mine: Option<Loaded<Vec<RepoItem>>>,
     asking: u64,
-    pub find: TextEdit,
 
-    /// The window that opens a link.
-    pub linking: bool,
+    /// The column that the window for a link opens one in, while it shows.
+    pub linking: Option<Hand>,
     pub link: TextEdit,
     pub link_task: Task,
     /// The repository that a token is asked for, or none for any.
@@ -46,7 +42,8 @@ pub struct Hub {
     pub token: TextEdit,
     pub token_task: Task,
 
-    pub branches: Lists<String>,
+    /// The branches and commits of repositories, by the root that they were asked for.
+    pub places: HashMap<String, Loaded<Places>>,
     pub pulls: Lists<Pull>,
     pub bundles: Lists<Bundle>,
     pub changed: HashMap<String, Loaded<PullModels>>,
@@ -95,7 +92,7 @@ impl Hub {
     fn forget(&mut self) {
         self.asking += 1;
         self.mine = None;
-        self.branches.clear();
+        self.places.clear();
         self.pulls.clear();
         self.bundles.clear();
         self.changed.clear();
@@ -143,19 +140,19 @@ impl State {
     /// Opens the settings where a token goes, to read this repository with it.
     pub fn ask_token(&mut self, repo: &str, tx: &mut Tx) {
         self.hub.token_for = repo.into();
-        self.hub.linking = false;
+        self.hub.linking = None;
         self.hub.token_task = Task::default();
         self.show_panel(Panel::View);
         tx.focus("token", true);
     }
-    pub fn open_link(&mut self, tx: &mut Tx) {
-        self.hub.linking = true;
+    pub fn open_link(&mut self, hand: Hand, tx: &mut Tx) {
+        self.hub.linking = Some(hand);
         self.hub.link_task = Task::default();
         tx.focus("link", true);
     }
 
     pub fn follow_link(&mut self) {
-        let Some(link) = read_link(&self.hub.link.text).filter(|_| !self.hub.link_task.busy) else { return };
+        let Some((hand, link)) = self.hub.linking.zip(read_link(&self.hub.link.text)).filter(|_| !self.hub.link_task.busy) else { return };
         self.hub.link_task = Task { busy: true, error: String::new() };
         let (lib, repo) = (self.lib.clone(), link.repo.clone());
         self.work(
@@ -164,7 +161,7 @@ impl State {
             move |s, r, _| {
                 s.hub.link_task.busy = false;
                 match r {
-                    Ok(goal) => s.go_to(goal),
+                    Ok(goal) => s.go_to(hand, goal),
                     Err(e) => {
                         s.hub.refused(&e);
                         s.hub.link_task.error = if e.status == 404 { format!("GitHub cannot find {repo}. If it is private, sign in with a token made for it.") } else { e.message };
@@ -173,15 +170,16 @@ impl State {
             },
         );
     }
-    fn go_to(&mut self, goal: Goal) {
-        self.hub.linking = false;
+    fn go_to(&mut self, hand: Hand, goal: Goal) {
+        self.hub.linking = None;
         self.hub.link = TextEdit::default();
-        self.hub.browsing = false;
-        self.set_tab(if goal.pull.is_some() { Tab::Pulls } else { Tab::Files });
-        if let Some(p) = &goal.pull {
-            self.fold("", &pull_key(p), true);
+        self.column_mut(hand).choosing = Choosing::Nothing;
+        self.open_repo(hand, &goal.name, goal.link.at, goal.link.path);
+        if let Some(p) = goal.pull {
+            let c = self.column_mut(hand);
+            c.set_tab(Tab::Pulls);
+            c.show_pull(&p);
         }
-        self.open_repo(&goal.name, goal.link.at, goal.link.path);
     }
 
     /// Signs in with the token that was typed, or with the one that git has.
@@ -212,9 +210,9 @@ impl State {
                     (s.hub.signed_in, s.hub.mine) = (Some(reach), Some(Loaded::Here(list)));
                     s.close_view();
                     match goal {
-                        Some(g) => s.go_to(g),
+                        Some(g) => s.go_to(Hand::Left, g),
                         None => {
-                            s.hub.browsing = true;
+                            s.left.choosing = Choosing::Repository;
                             s.show_panel(Panel::Tree);
                         }
                     }
@@ -236,7 +234,7 @@ impl State {
 
     // ---- What is in a repository ----
 
-    fn load<T: Send + 'static>(&mut self, key: String, list: fn(&mut Hub) -> &mut HashMap<String, Loaded<T>>, get: impl FnOnce(&GitHub) -> Result<T, Problem> + Send + 'static) {
+    fn load<T: Send + 'static>(&mut self, key: String, list: fn(&mut Hub) -> &mut HashMap<String, Loaded<T>>, get: impl FnOnce(&Library) -> Result<T, Problem> + Send + 'static) {
         // A list that is here stays while a newer one is on its way.
         if !matches!(list(&mut self.hub).get(&key), Some(Loaded::Here(_))) {
             list(&mut self.hub).insert(key.clone(), Loaded::Coming);
@@ -244,7 +242,7 @@ impl State {
         let lib = self.lib.clone();
         self.work(
             "list",
-            move || get(&lib.github),
+            move || get(&lib),
             move |s, r, _| {
                 let r = match r {
                     Ok(l) => Loaded::Here(l),
@@ -257,40 +255,37 @@ impl State {
             },
         );
     }
-    pub fn load_branches(&mut self, repo: &str) {
-        let name = repo.to_string();
-        self.load(repo.into(), |h| &mut h.branches, move |g| g.branches(&name));
+    pub fn load_places(&mut self, root: &str) {
+        let of = root.to_string();
+        self.load(root.into(), |h| &mut h.places, move |l| l.places(&of));
     }
     pub fn load_pulls(&mut self, repo: &str) {
         let name = repo.to_string();
-        self.load(repo.into(), |h| &mut h.pulls, move |g| g.pulls(&name));
+        self.load(repo.into(), |h| &mut h.pulls, move |l| l.github.pulls(&name));
     }
     pub fn load_bundles(&mut self, repo: &str, kind: Tab) {
         let name = repo.to_string();
-        self.load(bundles_key(repo, kind), |h| &mut h.bundles, move |g| if kind == Tab::Releases { g.releases(&name) } else { g.builds(&name) });
+        self.load(bundles_key(repo, kind), |h| &mut h.bundles, move |l| if kind == Tab::Releases { l.github.releases(&name) } else { l.github.builds(&name) });
     }
     pub fn load_changed(&mut self, repo: &str, p: &Pull) {
         let (name, p) = (repo.to_string(), p.clone());
-        self.load(p.head.clone(), |h| &mut h.changed, move |g| g.changes_in(&name, &p));
+        self.load(p.head.clone(), |h| &mut h.changed, move |l| l.github.changes_in(&name, &p));
     }
 
-    pub fn set_tab(&mut self, t: Tab) {
-        if self.tab != t {
-            (self.tab, self.find, self.mark) = (t, TextEdit::default(), 0);
-        }
-    }
-
-    /// Shows one model of a pull request: new against old, or the only side there is.
-    pub fn review(&mut self, repo: &str, p: &Pull, base: &str, m: &PullModel) {
+    /// Shows one model of a pull request. On the left that is new against old, or the only side there is.
+    pub fn review(&mut self, hand: Hand, repo: &str, p: &Pull, base: &str, m: &PullModel) {
         github::name_ref(&p.head, &format!("#{}", p.number));
         github::name_ref(base, &format!("Before #{}", p.number));
         let at = |at: &str, path: &str| address_of(&Place { repo: repo.into(), at: at.into(), path: path.into() });
         let (new, old) = (at(&p.head, &m.path), at(base, &m.from));
-        self.close_tree();
         match m.status {
-            Status::Removed => self.switch_to(&old),
-            Status::Added => self.switch_to(&new),
-            _ => self.load_file(&new, Entry::Switched, move |s, _| s.compare(Side::File(old), Side::Work, false, false)),
+            Status::Removed => return self.choose(hand, &old),
+            Status::Added => return self.choose(hand, &new),
+            Status::Changed | Status::Renamed if hand == Hand::Right => return self.choose(hand, &new),
+            Status::Changed | Status::Renamed => {}
         }
+        self.close_tree();
+        self.against = None;
+        self.load_file(&new, Entry::Switched, move |s, _| s.compare(Side::File(old), Side::Work, false, false));
     }
 }

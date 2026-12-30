@@ -1,24 +1,22 @@
 //! Everything the window knows, and how work in the background reports to it.
 
+use crate::column::{Choosing, Column, Hand};
 use crate::github::Hub;
 use crate::launch::Launch;
 use crate::place::Panel;
 use crate::prefs::{Keeper, Panels, Prefs};
 use crate::thumbs::Thumbs;
-use crate::ui::Rows;
 use crate::work::Models;
 use facet_engine::diff::{Diff, Region};
 use facet_engine::model::Model;
 use facet_engine::scene::MaterialChange;
 use facet_engine::vec::V3;
-use facet_library::archive::{self, Archive};
-use facet_library::{Library, NoRepo, Repo, RepoChanges, RepoModels, Revision, github, tree, watch::Watch};
+use facet_library::{Library, NoRepo, Repo, Revision, archive, commit, github, tree, watch::Watch};
 use facet_view::{Look, Viewer};
-use rune::{AppHandle, ImageCache, TextEdit, Tx};
-use std::cell::{Cell, RefCell};
+use rune::{AppHandle, ImageCache, Tx};
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -94,7 +92,7 @@ pub struct Toast {
     id: u64,
 }
 
-/// A repository or a zip that is on its way into the panel, or could not get there.
+/// What is on its way into a column, or could not get there.
 pub struct Opening {
     pub name: String,
     /// Its name on GitHub.
@@ -110,15 +108,6 @@ pub enum Tab {
     Pulls,
     Releases,
     Builds,
-}
-
-/// A zip in which the open model has to be pointed out, and the models that may be it.
-pub struct Choosing {
-    pub zip: Archive,
-    pub paths: Vec<String>,
-    pub close: Vec<String>,
-    /// Shows every model in the zip.
-    pub all: bool,
 }
 
 /// A zip or a model that was downloaded, or is being.
@@ -145,8 +134,12 @@ pub enum Capture {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum HistoryTab {
-    Versions,
+pub enum RightTab {
+    /// The versions of the main file.
+    History,
+    /// Models to compare it with.
+    Files,
+    /// The places that changed.
     Changes,
 }
 
@@ -196,25 +189,14 @@ pub struct State {
     pub dirty: bool,
     pub truncated: bool,
     pub compare: Option<Compare>,
-    pub history_tab: HistoryTab,
+    pub right_tab: RightTab,
     pub thumbs: Thumbs,
 
-    pub tree: Option<Arc<RepoModels>>,
-    pub changes: Option<RepoChanges>,
-    pub opening: Option<Opening>,
-    /// The clone that the panel shows, and its name on GitHub.
-    pub clone_of: Option<(String, String)>,
-    pub tab: Tab,
+    pub left: Column,
+    pub right: Column,
+    /// The model on the right that the main file is compared with. It stays when the main file changes.
+    pub against: Option<String>,
     pub opened: HashMap<String, Opened>,
-    pub choosing: Option<Choosing>,
-    /// Folders and rows that were opened or closed by hand, by what they are in and their path.
-    pub folds: HashMap<(String, String), bool>,
-    /// Counts the changes of `folds`.
-    pub fold_count: u64,
-    pub rows: RefCell<Option<Rc<Rows>>>,
-    pub find: TextEdit,
-    /// The found model that Enter opens.
-    pub mark: usize,
     pub hub: Hub,
 
     pub busy: Option<Busy>,
@@ -222,7 +204,8 @@ pub struct State {
     pub measuring: bool,
     pub points: Vec<V3>,
     pub readout: Option<Readout>,
-    pub dropping: bool,
+    /// The column that takes what is dragged over the window.
+    pub dropping: Option<Hand>,
     /// The hue, saturation and value of a color being mixed.
     pub mixing: Option<[f64; 3]>,
     /// On a small screen the corner shows its first lines until it is tapped.
@@ -233,7 +216,8 @@ pub struct State {
     pub ticket: u64,
     pub shown_ticket: u64,
     pub compare_ticket: Arc<std::sync::atomic::AtomicU64>,
-    pub tree_ticket: u64,
+    /// Counts what was asked for in the columns.
+    pub tickets: u64,
     pub region_ticket: u64,
     /// Reports that wait until the model they belong to is there.
     pub waiting: Vec<Report>,
@@ -281,33 +265,25 @@ impl State {
             dirty: false,
             truncated: false,
             compare: None,
-            history_tab: HistoryTab::Versions,
-            tree: None,
-            changes: None,
-            opening: None,
-            clone_of: None,
-            tab: Tab::Files,
+            right_tab: RightTab::History,
+            left: Column::default(),
+            right: Column::default(),
+            against: None,
             opened: HashMap::new(),
-            choosing: None,
-            folds: HashMap::new(),
-            fold_count: 0,
-            rows: RefCell::default(),
-            find: TextEdit::default(),
-            mark: 0,
             hub: Hub::default(),
             busy: None,
             toast: None,
             measuring: false,
             points: vec![],
             readout: None,
-            dropping: false,
+            dropping: None,
             mixing: None,
             brief: true,
             grip: None,
             ticket: 0,
             shown_ticket: 0,
             compare_ticket: Arc::default(),
-            tree_ticket: 0,
+            tickets: 0,
             region_ticket: 0,
             waiting: vec![],
             toasts: 0,
@@ -393,43 +369,17 @@ impl State {
     pub fn new_side(&self) -> &Side {
         self.compare.as_ref().map_or(&Side::Work, |c| &c.new)
     }
-    pub fn is_old(&self, address: &str) -> bool {
-        matches!(self.old_side(), Some(Side::File(a)) if a == address)
-    }
-
-    /// The name on GitHub of the repository in the panel.
-    pub fn slug(&self) -> Option<String> {
-        let t = self.tree.as_ref()?;
-        if github::on_github(&t.root) {
-            return Some(github::repo_at(&t.root));
-        }
-        self.clone_of.as_ref().filter(|c| c.0 == t.root).map(|c| c.1.clone())
-    }
-    /// The open file's path in the tree.
-    pub fn tree_at(&self) -> Option<String> {
-        let (t, file) = (self.tree.as_ref()?, self.file.as_ref()?);
-        let listed = t.paths.iter().find(|p| tree::address_in(&t.root, p) == *file).cloned();
-        listed.or_else(|| self.repo.as_ref()?.as_ref().ok().filter(|r| r.root == t.root).map(|r| r.rel.clone()))
-    }
-    /// The open model's path, for finding it in a zip.
-    pub fn open_path(&self) -> Option<String> {
-        let f = self.file.as_ref()?;
-        Some(self.tree_at().unwrap_or_else(|| {
-            if github::on_github(f) {
-                github::place_of(f).path
-            } else if archive::in_zip(f) {
-                archive::zip_place(f).1
-            } else {
-                tree::name_of(f).into()
-            }
-        }))
-    }
-
     /// A short name for one side of a comparison.
     pub fn side_name(&self, side: &Side) -> String {
         // What to call a version by where it is, unless it is a file of its own.
         let place = |a: &str| {
-            if github::on_github(a) { Some(github::ref_name(&github::place_of(a).at)) } else { archive::in_zip(a).then(|| archive::label_of(a)) }
+            if github::on_github(a) {
+                Some(github::ref_name(&github::place_of(a).at))
+            } else if commit::in_commit(a) {
+                Some(github::ref_name(&commit::place_of(a).commit))
+            } else {
+                archive::in_zip(a).then(|| archive::label_of(a))
+            }
         };
         match side {
             Side::Work => self.file.as_deref().and_then(place).unwrap_or("Current file".into()),
@@ -459,9 +409,9 @@ impl State {
         let view = p.view && (small || !(self.narrow() && tree));
         Panels { tree, view, history: p.history && !(small && (view || self.model.is_none())) }
     }
-    /// Beside a file that is in no repository, the panel shows only when it is asked for.
+    /// The list beside a file may be unknown, and then the panel shows only when it is asked for.
     fn has_tree(&self) -> bool {
-        self.tree.is_some() || self.opening.is_some() || self.file.is_none() || self.hub.browsing || self.small()
+        self.left.tree.is_some() || self.left.opening.is_some() || self.file.is_none() || self.left.choosing != Choosing::Nothing || self.small()
     }
     fn set_panels(&mut self, p: Panels) {
         self.prefs.panels = Some(p);
@@ -483,7 +433,9 @@ impl State {
             Panel::View => shown.view,
             Panel::History => shown.history,
         };
-        self.hub.browsing = which == Panel::Tree && on && !self.has_tree();
+        if which == Panel::Tree {
+            self.left.choosing = if on && !self.has_tree() { Choosing::Repository } else { Choosing::Nothing };
+        }
         let is = |k| which == k && on;
         self.set_panels(match which {
             _ if self.small() => Panels { history: if which == Panel::History { on } else { p.history }, view: is(Panel::View), tree: is(Panel::Tree) },
@@ -503,18 +455,5 @@ impl State {
         if self.small() {
             self.set_panels(Panels { view: false, ..self.panels() });
         }
-    }
-
-    pub fn fold(&mut self, within: &str, path: &str, open: bool) {
-        self.fold_count += 1;
-        self.folds.insert((within.into(), path.into()), open);
-    }
-    /// A new search opens the folders that were closed in the last one.
-    pub fn unfold_found(&mut self) {
-        self.fold_count += 1;
-        self.folds.retain(|(within, _), _| !within.starts_with("found "));
-    }
-    pub fn folded(&self, within: &str, path: &str) -> Option<bool> {
-        self.folds.get(&(within.to_string(), path.to_string())).copied()
     }
 }

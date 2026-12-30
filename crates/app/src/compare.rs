@@ -1,6 +1,6 @@
 //! Comparing two versions.
 
-use crate::state::{Busy, Capture, Compare, Found, HistoryTab, Side, State};
+use crate::state::{Busy, Capture, Compare, Found, RightTab, Side, State};
 use crate::work::Source;
 use facet_engine::diff::{BUDGET, Region, compare, regions};
 use facet_engine::model::Model;
@@ -56,7 +56,9 @@ impl State {
         self.compare = None;
         self.playing = None;
         self.readout = None;
-        self.history_tab = HistoryTab::Versions;
+        if self.right_tab == RightTab::Changes {
+            self.right_tab = if self.against.is_some() { RightTab::Files } else { RightTab::History };
+        }
         self.viewer.hold_old = false;
         self.viewer.set_diff(None);
     }
@@ -64,6 +66,7 @@ impl State {
     /// Back to the open file alone.
     pub fn stop_compare(&mut self) {
         self.clear_compare();
+        self.against = None;
         if self.shown_ticket == self.ticket {
             self.busy = None;
         }
@@ -95,6 +98,8 @@ impl State {
         if fresh {
             self.models.forget(&a.key);
         }
+        // Only one thing on the right is chosen: a model, or a version of the main file.
+        self.against = self.against.take().filter(|x| old == Side::File(x.clone()));
         let known = self.found().and_then(|f| f.diff.rigid.as_ref()).map(|r| r.m).filter(|_| aligned);
         // What shows stays until the new comparison is ready.
         let found = self.compare.take().and_then(|c| c.found);

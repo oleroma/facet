@@ -1,31 +1,28 @@
 //! Opening files, repositories and zips.
 
-use crate::place::Panel;
+use crate::column::Hand;
 use crate::prefs::Panels;
-use crate::state::{Busy, Choosing, Opened, Opening, Side, State, Tab};
+use crate::state::{Busy, Opened, Opening, State};
 use crate::thumbs::Previews;
 use crate::work::Source;
 use facet_library::archive::{self, Archive};
 use facet_library::shelf::{self, Kept};
-use facet_library::{History, NoRepo, github, is_local, is_model, is_zip, repo_of, tree, watch};
+use facet_library::{History, NoRepo, github, is_local, is_model, repo_of, tree, watch};
 use facet_view::{Entry, Mode, Shade, Shape, Viewer};
 use rune::Tx;
 use std::sync::Arc;
 use std::time::Instant;
 
-const WEB: &str = "https://github.com/";
-const NO_MODELS: &str = "This zip has no 3D models";
-
 impl State {
-    /// Opens a model, or a zip of them.
+    /// Opens a model as the main file, or a zip or a folder to choose it from.
     pub fn open(&mut self, path: &str) {
-        if is_zip(path) { self.open_zip(path) } else { self.open_file(path) }
+        self.open_in(Hand::Left, path);
     }
 
     pub fn open_file(&mut self, address: &str) {
         self.load_file(address, Entry::Fresh, |_, _| {});
     }
-    /// Opens another model from the panel or the same folder. The camera stays, so that the two can be told apart.
+    /// Opens another model from the column or the same folder. The camera stays, so that the two can be told apart.
     pub fn switch_to(&mut self, address: &str) {
         self.load_file(address, Entry::Switched, |_, _| {});
     }
@@ -75,32 +72,19 @@ impl State {
         });
 
         self.load_history(address, my);
-        self.load_changes(address);
         if reload {
-            return;
+            return self.load_changes(Hand::Left);
         }
         let (lib, path) = (self.lib.clone(), address.to_string());
         self.work("folder", move || lib.folder(&path).unwrap_or_default(), move |s, l, tx| s.once_shown(my, tx, move |s, _| s.siblings = l));
-        // Models of releases, builds and pull requests leave the panel on the repository they belong to.
-        if self.slug().is_some_and(|slug| repo_of(address) == Some(slug)) {
-            return;
+        // Models of releases, builds and pull requests leave the column on the repository they belong to.
+        if self.left.slug().is_none_or(|slug| repo_of(address) != Some(slug)) {
+            self.list_around(Hand::Left, address);
         }
-        self.tree_ticket += 1;
-        self.opening = None;
-        let (mine, lib, path) = (self.tree_ticket, self.lib.clone(), address.to_string());
-        let list = move || lib.models(&path).ok().flatten();
-        self.work("models", list, move |s, t, tx| {
-            s.once_shown(my, tx, move |s, tx| {
-                if s.tree_ticket == mine {
-                    s.tree = t.map(Arc::new);
-                    s.tree_changed(tx);
-                }
-            })
-        });
     }
 
     /// Runs something that belongs to a file that was opened: now, or when its model is there.
-    fn once_shown(&mut self, ticket: u64, tx: &mut Tx, f: impl FnOnce(&mut State, &mut Tx) + Send + 'static) {
+    pub fn once_shown(&mut self, ticket: u64, tx: &mut Tx, f: impl FnOnce(&mut State, &mut Tx) + Send + 'static) {
         if self.shown_ticket == ticket {
             f(self, tx);
         } else if self.ticket == ticket {
@@ -174,7 +158,10 @@ impl State {
         match again {
             Some((old, new)) => self.compare(old, new, false, false),
             None if reload => self.say("Reloaded: the file changed on disk"),
-            None => {}
+            None => {
+                self.reveal(Hand::Left, tx);
+                self.compare_against();
+            }
         }
         self.keep_place();
     }
@@ -184,49 +171,24 @@ impl State {
         self.work("history", move || lib.history(&path), move |s, h, tx| s.once_shown(my, tx, move |s, _| s.show_history(h)));
     }
     fn show_history(&mut self, h: History) {
-        if let Ok(r) = &h.repo
-            && let Some(name) = r.web.as_ref().and_then(|w| w.strip_prefix(WEB))
-            && is_local(&r.root)
-        {
-            self.clone_of = Some((r.root.clone(), name.into()));
-        }
         (self.repo, self.revisions, self.dirty, self.truncated) = (Some(h.repo), Arc::new(h.revisions), h.dirty, h.truncated);
-    }
-
-    fn load_changes(&mut self, address: &str) {
-        if !is_local(address) {
-            return;
-        }
-        let (lib, path, my) = (self.lib.clone(), address.to_string(), self.ticket);
-        self.work(
-            "changes",
-            move || lib.changes(&path).ok().flatten(),
-            move |s, c, _| {
-                if s.ticket == my {
-                    s.changes = c;
-                }
-            },
-        );
     }
 
     /// Looks again at what may have changed while another window had the focus.
     pub fn refresh(&mut self) {
         self.prefs.repositories = crate::prefs::Prefs::read(&self.folder).repositories;
+        self.refresh_columns();
         let Some(path) = self.file.clone().filter(|f| is_local(f)) else { return };
-        if self.shown_ticket != self.ticket || !self.tree.as_ref().is_some_and(|t| is_local(&t.root)) {
+        if self.shown_ticket != self.ticket {
             return;
         }
-        self.load_changes(&path);
-        let (lib, my, mine) = (self.lib.clone(), self.ticket, self.tree_ticket);
+        let (lib, my) = (self.lib.clone(), self.ticket);
         self.work(
             "refresh",
-            move || (lib.models(&path), lib.history(&path)),
-            move |s, (t, h), _| {
+            move || lib.history(&path),
+            move |s, h, _| {
                 if s.ticket != my {
                     return;
-                }
-                if let (Ok(Some(t)), true) = (t, s.tree_ticket == mine) {
-                    s.tree = Some(Arc::new(t));
                 }
                 let branch = |r: Option<&Result<facet_library::Repo, NoRepo>>| r.and_then(|r| r.as_ref().ok()).map(|r| r.branch.clone());
                 let newest = |l: &[facet_library::Revision]| l.first().map(|r| r.hash.clone());
@@ -249,23 +211,13 @@ impl State {
 
     // ---- Repositories on GitHub and zips ----
 
-    fn tree_changed(&mut self, tx: &mut Tx) {
-        self.keep_place();
-        self.mark = 0;
-        self.hub.branching = false;
-        // A model opened from elsewhere must not stay hidden in a closed folder.
-        if let (Some(t), Some(at)) = (self.tree.clone(), self.tree_at()) {
-            self.fold_count += 1;
-            self.folds.retain(|(within, path), open| *open || *within != t.root || !tree::holds_path(path, &at));
-            tx.scroll_into_view(crate::ui::model_key(&at));
-        }
-    }
-
-    /// Remembers the repository in the panel: its branch and the model that was open in it.
-    fn keep_place(&mut self) {
-        let Some(t) = self.tree.as_ref().filter(|t| github::on_github(&t.root)) else { return };
+    /// Remembers the repository on the left: its branch and the model that was open in it. A commit is only visited.
+    pub fn keep_place(&mut self) {
+        let Some(t) = self.left.tree.as_ref().filter(|t| github::on_github(&t.root)) else { return };
         let p = github::place_of(&t.root);
-        self.change_shelf(Kept { name: p.repo, at: p.at, path: self.tree_at() });
+        if !github::is_commit(&p.at) {
+            self.change_shelf(Kept { name: p.repo, at: p.at, path: self.chosen_path(Hand::Left) });
+        }
     }
     fn change_shelf(&mut self, k: Kept) {
         self.prefs.repositories = shelf::with_first(&self.prefs.repositories, k.clone());
@@ -277,13 +229,12 @@ impl State {
         self.keeper.change(move |p| p.repositories = shelf::without(&p.repositories, &name));
     }
 
-    /// Shows a repository in the panel, with this model of it or the one that was open there last.
-    pub fn open_repo(&mut self, name: &str, at: Option<String>, path: Option<String>) {
-        self.tree_ticket += 1;
-        let mine = self.tree_ticket;
+    /// Shows a repository in a column, with this model of it. On the left that is otherwise the one that was open there last.
+    pub fn open_repo(&mut self, hand: Hand, name: &str, at: Option<String>, path: Option<String>) {
+        let mine = self.next_ticket(hand);
         let was = shelf::find(&self.prefs.repositories, name).cloned();
         let short = name.rsplit('/').next().unwrap_or(name).to_string();
-        self.opening = Some(Opening { name: short, repo: Some(name.into()), error: None, at: at.clone(), path: path.clone() });
+        self.column_mut(hand).opening = Some(Opening { name: short, repo: Some(name.into()), error: None, at: at.clone(), path: path.clone() });
         let (lib, name, asked, kept) = (self.lib.clone(), name.to_string(), at, was.clone());
         let list = move || {
             let hub = &lib.github;
@@ -302,24 +253,16 @@ impl State {
             }
         };
         self.work("repository", list, move |s, r, tx| {
-            if s.tree_ticket != mine {
-                return;
-            }
+            let Some(hand) = s.waits_for(mine) else { return };
             match r {
                 Ok((t, at)) => {
-                    let root = t.root.clone();
-                    let last = was.filter(|w| w.at == at).and_then(|w| w.path).filter(|p| t.paths.contains(p));
-                    (s.tree, s.opening) = (Some(Arc::new(t)), None);
-                    s.tree_changed(tx);
-                    match path.or(last) {
-                        Some(p) => s.open_file(&tree::address_in(&root, &p)),
-                        None => s.show_panel(Panel::Tree),
-                    }
+                    let last = was.filter(|w| hand == Hand::Left && w.at == at).and_then(|w| w.path).filter(|p| t.paths.contains(p));
+                    s.fill(hand, t, path.or(last), Entry::Fresh, tx);
                 }
                 Err(e) => {
-                    s.show_panel(Panel::Tree);
+                    s.show_column(hand);
                     s.hub.refused(&e);
-                    if let Some(o) = &mut s.opening {
+                    if let Some(o) = &mut s.column_mut(hand).opening {
                         o.error = Some(e.message);
                     }
                 }
@@ -327,49 +270,41 @@ impl State {
         });
     }
     /// Tries once more to open what could not be opened.
-    pub fn open_again(&mut self) {
-        if let Some(Opening { repo: Some(repo), at, path, .. }) = self.opening.take() {
-            self.open_repo(&repo, at, path);
+    pub fn open_again(&mut self, hand: Hand) {
+        if let Some(Opening { repo: Some(repo), at, path, .. }) = self.column_mut(hand).opening.take() {
+            self.open_repo(hand, &repo, at, path);
         }
     }
 
     /// At the start, back to the repository that was open last, unless something else was opened meanwhile.
     pub fn go_home(&mut self, only: Option<&str>) {
         let name = self.prefs.repositories.first().map(|k| k.name.clone()).or(only.map(String::from));
-        if let (Some(name), None, None, None) = (name, &self.asked, &self.opening, &self.tree) {
-            self.open_repo(&name, None, None);
+        if let (Some(name), None, None, None) = (name, &self.asked, &self.left.opening, &self.left.tree) {
+            self.open_repo(Hand::Left, &name, None, None);
         }
     }
 
-    /// Shows what is in a zip on this device. The open model stays, to compare it with one of these.
-    fn open_zip(&mut self, path: &str) {
-        self.tree_ticket += 1;
-        let (mine, zip) = (self.tree_ticket, archive::on_disk(path));
-        self.opening = Some(Opening { name: zip.file.clone(), repo: None, error: None, at: None, path: None });
+    /// Shows what is in a zip on this device.
+    pub fn open_zip(&mut self, hand: Hand, path: &str) {
+        let (mine, zip) = (self.next_ticket(hand), archive::on_disk(path));
+        self.show_column(hand);
+        self.column_mut(hand).opening = Some(Opening { name: zip.file.clone(), repo: None, error: None, at: None, path: None });
         let (lib, root) = (self.lib.clone(), archive::root_of(&zip.source));
-        self.work(
-            "zip",
-            move || lib.archives.open(&zip, &lib.github),
-            move |s, r, tx| {
-                if s.tree_ticket != mine {
-                    return;
-                }
-                s.opening = None;
-                match r.and_then(|l| if l.is_empty() { Err(NO_MODELS.into()) } else { Ok(l) }) {
-                    Ok(paths) => {
-                        let only = (paths.len() == 1 && s.model.is_none()).then(|| tree::address_in(&root, &paths[0]));
-                        s.tree = Some(Arc::new(facet_library::RepoModels { root, paths, cut: false }));
-                        s.tab = Tab::Files;
-                        s.tree_changed(tx);
-                        s.show_panel(Panel::Tree);
-                        if let Some(address) = only {
-                            s.open_file(&address);
-                        }
-                    }
-                    Err(e) => s.complain(e),
-                }
-            },
-        );
+        let open = move || {
+            // It may have been written anew since.
+            lib.archives.forget(&zip.source);
+            lib.archives.open(&zip, &lib.github)?;
+            lib.models_in(&root)
+        };
+        self.work("zip", open, move |s, r, tx| {
+            let Some(hand) = s.waits_for(mine) else { return };
+            s.column_mut(hand).opening = None;
+            match r {
+                Ok(t) if t.paths.is_empty() => s.complain("This zip has no 3D models"),
+                Ok(t) => s.fill(hand, t, None, Entry::Fresh, tx),
+                Err(e) => s.complain(e),
+            }
+        });
     }
 
     /// Gets what is in a zip of a release or a build, and then does something with it.
@@ -408,26 +343,6 @@ impl State {
                 *n = got;
             }
         }
-    }
-
-    /// Compares the open model with the one in a zip that has its name, or asks which one it is.
-    pub fn compare_in(&mut self, zip: Archive) {
-        let Some(path) = self.open_path() else { return };
-        let z = zip.clone();
-        self.open_archive(&zip, move |s, paths| {
-            if paths.is_empty() {
-                return s.complain(NO_MODELS);
-            }
-            let m = tree::match_in(&paths, &path);
-            match m.sure {
-                Some(p) => s.compare(Side::File(tree::address_in(&archive::root_of(&z.source), &p)), Side::Work, false, false),
-                None => s.choosing = Some(Choosing { zip: z, paths, close: m.close, all: false }),
-            }
-        });
-    }
-    /// Compares the open model with a file on this device, or with the same model in a zip.
-    pub fn compare_with(&mut self, path: &str) {
-        if is_zip(path) { self.compare_in(archive::on_disk(path)) } else { self.compare(Side::File(path.into()), Side::Work, false, true) }
     }
 
     /// Clears the window for a start without a file.

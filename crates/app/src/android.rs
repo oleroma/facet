@@ -1,12 +1,12 @@
 //! Facet on a phone. What only Android's own libraries can do is in `Host.kt`: git, the sign-in, and files of other apps.
 
 use crate::state::{Line, State};
-use facet_library::archive::{Archives, in_zip};
+use facet_library::archive::Archives;
 use facet_library::cache::Cache;
 use facet_library::downloads::Downloads;
-use facet_library::github::{GitHub, Tokens};
+use facet_library::github::{GitHub, Tokens, ref_name};
 use facet_library::web::Internet;
-use facet_library::{Fresh, Git, History, Library, NoRepo, Repo, RepoChanges, RepoModels, Res, Revision, Status, is_local};
+use facet_library::{Branch, Commit, Fresh, Git, Head, History, Library, NoRepo, Places, Repo, RepoChanges, RepoModels, Res, Revision, Status, is_local};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use rune::{App, Tx};
@@ -138,6 +138,27 @@ struct Version {
 struct Paths {
     root: String,
     paths: Vec<String>,
+    branch: String,
+    commit: String,
+    web: Option<String>,
+}
+#[derive(Deserialize)]
+struct Refs {
+    branches: Vec<Named>,
+    commits: Vec<Commits>,
+}
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+    at: String,
+}
+#[derive(Deserialize)]
+struct Commits {
+    hash: String,
+    author: String,
+    date: String,
+    subject: String,
+    refs: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Changes {
@@ -173,6 +194,16 @@ fn read<T: serde::de::DeserializeOwned>(json: &str) -> Res<T> {
     serde_json::from_str(json).map_err(|e| e.to_string().into())
 }
 
+/// The words of `Change` in `GitHistory.kt`.
+fn fresh(files: BTreeMap<String, String>) -> BTreeMap<String, Fresh> {
+    let one = |id: &str| match id {
+        "new" => Fresh::New,
+        "gone" => Fresh::Gone,
+        _ => Fresh::Changed,
+    };
+    files.into_iter().map(|(path, id)| (path, one(&id))).collect()
+}
+
 struct JavaGit;
 
 impl Git for JavaGit {
@@ -182,12 +213,27 @@ impl Git for JavaGit {
     }
     fn models(&self, file: &str) -> Res<Option<RepoModels>> {
         let paths = text("models", &[Arg::Text(file)])?.map(|t| read::<Paths>(&t)).transpose()?;
-        Ok(paths.map(|p| RepoModels { root: p.root, paths: p.paths, cut: false }))
+        Ok(paths.map(|p| RepoModels { root: p.root, paths: p.paths, cut: false, head: Some(Head { branch: p.branch, commit: p.commit, web: p.web }) }))
     }
     fn changes(&self, file: &str) -> Res<Option<RepoChanges>> {
         let changes = text("changes", &[Arg::Text(file)])?.map(|t| read::<Changes>(&t)).transpose()?;
-        let fresh = |id: String| if id == "new" { Fresh::New } else { Fresh::Changed };
-        Ok(changes.map(|c| RepoChanges { root: c.root, files: c.files.into_iter().map(|(path, id)| (path, fresh(id))).collect() }))
+        Ok(changes.map(|c| RepoChanges { root: c.root, files: fresh(c.files) }))
+    }
+    fn places(&self, root: &str) -> Res<Places> {
+        let r = read::<Refs>(&text("places", &[Arg::Text(root)])?.unwrap_or_default())?;
+        let commit = |c: Commits| Commit { hash: c.hash, author: c.author, date: c.date, subject: c.subject, refs: c.refs };
+        Ok(Places { branches: r.branches.into_iter().map(|b| Branch { name: b.name, at: b.at }).collect(), commits: r.commits.into_iter().map(commit).collect() })
+    }
+    fn models_at(&self, root: &str, commit: &str) -> Res<Vec<String>> {
+        read(&text("modelsAt", &[Arg::Text(root), Arg::Text(commit)])?.unwrap_or_default())
+    }
+    fn changes_since(&self, root: &str, commit: &str) -> Res<BTreeMap<String, Fresh>> {
+        read(&text("changesSince", &[Arg::Text(root), Arg::Text(commit)])?.unwrap_or_default()).map(fresh)
+    }
+    fn history_at(&self, root: &str, commit: &str, path: &str) -> History {
+        let found = text("historyAt", &[Arg::Text(root), Arg::Text(commit), Arg::Text(path)]).and_then(|t| read::<Found>(&t.unwrap_or_default()));
+        let found = found.map(|f| Found { branch: ref_name(commit), ..f });
+        found.map_or_else(|e| History::none(NoRepo::Failed(e.into())), History::from)
     }
     fn blob(&self, root: &str, sha: &str, local: bool) -> Res<Vec<u8>> {
         bytes("blob", &[Arg::Text(root), Arg::Text(sha), Arg::Flag(local)])
@@ -228,7 +274,7 @@ pub fn ask_file_access() {
 }
 /// Names the window in the list of recent apps after its model, and lets Android bring the model back.
 pub fn remember(address: &str) {
-    hint("shown", &[Arg::Text(address), Arg::Flag(is_local(address) && !in_zip(address))]);
+    hint("shown", &[Arg::Text(address), Arg::Flag(is_local(address))]);
 }
 /// Android asks which app opens this type, with the choice to always use it. No app may make itself the default.
 pub fn choose_default(file: &str) -> Res<()> {

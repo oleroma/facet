@@ -2,16 +2,17 @@
 
 mod bits;
 mod bundles;
+mod commits;
 mod compare;
 mod corner;
 mod github;
 mod history;
-mod matching;
 mod settings;
 mod stage;
 mod title;
 mod tree;
 
+use crate::column::{Choosing, Hand};
 use crate::icons;
 use crate::place::Panel;
 use crate::platform::PHONE;
@@ -27,7 +28,7 @@ use facet_view::look::Section;
 use rune::{BackGestureEvent, Color, Cursor, Cx, El, HelpLook, Icon, LoopSpec, Phase, Side, Tx, canvas, col, el, icon, row, text};
 use std::f32::consts::{FRAC_PI_2, PI};
 pub use title::pick_file;
-pub use tree::{Rows, model_key};
+pub use tree::{Rows, find_key, model_key};
 
 pub const TITLE: f32 = 44.;
 const TITLE_SMALL: f32 = 48.;
@@ -47,11 +48,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let widths = s.prefs.widths.fit(&open, w);
     let height = if small { TITLE_SMALL } else { TITLE };
 
-    let picture = stage::picture(s, &k);
+    // A column that is not on screen cannot say that it takes the file.
+    let hidden = match s.dropping {
+        Some(Hand::Left) if !shown.tree => Some("Drop to open"),
+        Some(Hand::Right) if !shown.history => Some("Drop to compare with it"),
+        _ => None,
+    };
+    let picture = takes_drops(stage::picture(s, &k), beside).children(hidden.map(|words| here(&k, words)));
     let panel = |p: Panel| match p {
-        Panel::Tree => tree::panel(s, &k),
+        Panel::Tree => holds(s, &k, Hand::Left, tree::column(s, &k, Hand::Left)),
         Panel::View => settings::panel(s, &k),
-        Panel::History => history::panel(s, &k),
+        Panel::History => holds(s, &k, Hand::Right, history::panel(s, &k)),
     };
     let side = |p: Panel| panel(p).w(widths.of(p)).h_full();
     let edge = || el().w(1.).h_full().fill(t.line);
@@ -88,20 +95,59 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let y = top + height + 1.;
         all = all
             .child(el().pin(Some(0.), Some(y), Some(0.), Some(0.)).fill(Color::BLACK.alpha(0.6)).label("Close").on_press(|s: &mut State| s.toggle(Panel::Tree)))
-            .child(tree::panel(s, &k).pin(Some(left), Some(y), None, Some(bottom)).w((w - LEFT).min(WIDEST)));
+            .child(tree::column(s, &k, Hand::Left).pin(Some(left), Some(y), None, Some(bottom)).w((w - LEFT).min(WIDEST)));
     }
     // Android closes Facet unless it hears that Back has something to do here.
     if PHONE && s.can_close() {
         all = all.on_back_gesture(|s: &mut State, e, _| if e == BackGestureEvent::Committed { s.close_top() } else { true });
     }
-    all.children(matching::sheet(s, &k)).children(github::link_window(s, &k)).on_drop_hover_within(|s: &mut State, on, _| s.dropping = on).on_drop_files(
-        |s: &mut State, files, tx| {
-            s.dropping = false;
-            let Some(path) = files.first().and_then(|p| p.to_str()) else { return };
-            // Dropping with Ctrl held compares with the open model instead of replacing it.
-            if tx.drag_mods().cmd && s.file.is_some() { s.compare_with(path) } else { s.open(path) }
-        },
-    )
+    all.children(github::link_window(s, &k))
+}
+
+/// The column that takes what is dropped on the picture: the right one, to compare with it, once there is a main file.
+fn beside(s: &State) -> Hand {
+    if s.file.is_some() { Hand::Right } else { Hand::Left }
+}
+fn takes_drops(e: El, to: fn(&State) -> Hand) -> El {
+    e.on_drop_hover(move |s: &mut State, on, _| {
+        let hand = to(s);
+        // The next place may have heard of the drag before this one hears that it left.
+        if on {
+            s.dropping = Some(hand);
+        } else if s.dropping == Some(hand) {
+            s.dropping = None;
+        }
+    })
+    .on_drop_files(move |s: &mut State, files, tx| {
+        s.dropping = None;
+        let Some(path) = files.first().and_then(|p| p.to_str()) else { return };
+        let hand = to(s);
+        s.open_in(hand, path);
+        s.reveal(hand, tx);
+    })
+}
+/// A side panel that takes files and folders, and the other column to trade places with it.
+fn holds(s: &State, k: &Kit, hand: Hand, e: El) -> El {
+    let e = takes_drops(e, if hand == Hand::Left { |_| Hand::Left } else { |_| Hand::Right });
+    let e = e.accepts_payload(move |s: &State, p| s.can_swap() && p.downcast_ref::<Hand>().is_some_and(|from| *from != hand));
+    let e = e.on_payload_drop(|s: &mut State, _, _, _| s.swap());
+    let words = match hand {
+        _ if s.dropping != Some(hand) => return e,
+        Hand::Left => "Drop to open here",
+        Hand::Right => "Drop to compare with it",
+    };
+    e.child(here(k, words))
+}
+/// Marks the place where something can be dropped.
+fn here(k: &Kit, words: &str) -> El {
+    el().key("drop")
+        .pin(Some(8.), Some(8.), Some(8.), Some(8.))
+        .center()
+        .padding(16.)
+        .radius(12.)
+        .fill(k.t.bg.alpha(0.82))
+        .border(2., k.t.ink)
+        .child(text(words.to_string()).font(medium(15.)).color(k.t.ink).align(rune::Align::Center).wrap())
 }
 
 /// The edge of a side panel, which can be dragged to make it wider or narrower.
@@ -341,28 +387,15 @@ fn hint(s: &State, k: &Kit) -> Option<El> {
     if s.model.is_some() || s.busy.is_some() || s.no_gpu.is_some() || matches!(s.viewer.now(), Some(facet_view::Shape::Early(..))) {
         return None;
     }
-    let words = match &s.opening {
+    let words = match &s.left.opening {
         Some(o) if o.error.is_some() => return None,
         Some(o) => format!("Opening {}", o.name),
-        None if s.tree.is_some() => "Choose a model from the list".into(),
+        None if s.left.tree.is_some() && s.left.choosing != Choosing::Repository => "Choose a model from the list".into(),
         None if PHONE => "Open a repository or a file from the panel".into(),
         None => "Open a repository from the panel, or drop a file here".into(),
     };
     let y = s.viewer.camera.size[1] as f32 * 0.45;
     Some(text(words).font(font(14.)).color(k.t.soft).align(rune::Align::Center).wrap().pin(Some(60.), Some(y), Some(60.), None))
-}
-
-fn drop_here(s: &State, k: &Kit) -> Option<El> {
-    let words = if s.model.is_some() { "Drop to open. Hold Ctrl to compare with the open model." } else { "Drop to open" };
-    s.dropping.then(|| {
-        el().key("drop")
-            .pin(Some(10.), Some(10.), Some(10.), Some(10.))
-            .center()
-            .radius(14.)
-            .fill(k.t.bg.alpha(0.78))
-            .border(2., k.t.ink)
-            .child(text(words).font(medium(17.)).color(k.t.ink).wrap())
-    })
 }
 
 /// The mark of Facet: a cube with a green and a red side.
