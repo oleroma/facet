@@ -474,7 +474,8 @@ impl Camera {
         let off = dist(eye, self.home);
         let h = p.dist * self.slope();
         if self.ortho {
-            let back = self.radius * 6. + p.dist;
+            // The model may be far from the target, and nothing of it may be behind the eye.
+            let back = self.radius * 6. + p.dist + dist(p.target, self.home);
             let eye = add(p.target, scale(d, back));
             return Lens { view: look(eye, right, up, d), proj: orthographic(h * aspect, h, 0., back + off + self.radius * 9.), eye, ortho: true };
         }

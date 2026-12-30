@@ -3,11 +3,12 @@
 use crate::place::Panel;
 use crate::prefs::Panels;
 use crate::state::{Busy, Choosing, Opened, Opening, Side, State, Tab};
+use crate::thumbs::Previews;
 use crate::work::Source;
 use facet_library::archive::{self, Archive};
 use facet_library::shelf::{self, Kept};
 use facet_library::{History, NoRepo, github, is_local, is_model, is_zip, repo_of, tree, watch};
-use facet_view::{Shade, Shape, Viewer};
+use facet_view::{Entry, Mode, Shade, Shape, Viewer};
 use rune::Tx;
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,15 +23,20 @@ impl State {
     }
 
     pub fn open_file(&mut self, address: &str) {
-        self.load_file(address, false, |_, _| {});
+        self.load_file(address, Entry::Fresh, |_, _| {});
+    }
+    /// Opens another model from the panel or the same folder. The camera stays, so that the two can be told apart.
+    pub fn switch_to(&mut self, address: &str) {
+        self.load_file(address, Entry::Switched, |_, _| {});
     }
 
     /// Reads a file and what belongs to it. `then` runs when the model is there.
-    pub fn load_file(&mut self, address: &str, reload: bool, then: impl FnOnce(&mut State, &mut Tx) + Send + 'static) {
+    pub fn load_file(&mut self, address: &str, entry: Entry, then: impl FnOnce(&mut State, &mut Tx) + Send + 'static) {
         let name = tree::name_of(address).to_string();
         if !is_model(address) {
             return self.complain(format!("Facet cannot open {name}"));
         }
+        let reload = entry == Entry::Again;
         self.ticket += 1;
         let my = self.ticket;
         self.waiting.clear();
@@ -44,8 +50,8 @@ impl State {
             let early = |first| {
                 line.tell(move |s, _| {
                     if s.ticket == my && !reload && s.shown_ticket != my {
-                        s.clear_compare();
-                        s.viewer.set_model(Some(Shape::Early(Arc::new(first), up)), false);
+                        s.leave_compare(entry);
+                        s.viewer.set_model(Some(Shape::Early(Arc::new(first), up)), entry);
                     }
                 })
             };
@@ -60,7 +66,7 @@ impl State {
             s.busy = None;
             match r {
                 Ok((model, key, time)) => {
-                    s.show_file(path, model, key, reload, tx);
+                    s.show_file(path, model, key, entry, tx);
                     s.load_time = time;
                     then(s, tx);
                 }
@@ -102,13 +108,26 @@ impl State {
         }
     }
 
-    fn show_file(&mut self, path: String, model: Arc<facet_engine::model::Model>, key: String, reload: bool, tx: &mut Tx) {
+    /// Ends the comparison before another model shows.
+    fn leave_compare(&mut self, entry: Entry) {
+        if entry == Entry::Switched {
+            // Side by side is seen from further away, and the next model starts without it.
+            self.set_mode(Mode::Changes);
+        }
+        self.clear_compare();
+    }
+
+    fn show_file(&mut self, path: String, model: Arc<facet_engine::model::Model>, key: String, entry: Entry, tx: &mut Tx) {
+        let reload = entry == Entry::Again;
         // The first look is the same model, so the camera stays; but if nothing was shown yet, it goes to the start.
         let early = matches!(self.viewer.now(), Some(Shape::Early(..)));
         let again = reload.then(|| self.compare.as_ref().map(|c| (c.old.clone(), c.new.clone()))).flatten();
-        self.clear_compare();
+        self.leave_compare(entry);
         if reload {
             self.models.forget(&self.work);
+            if self.prefs.previews == Previews::Compare {
+                self.thumbs.forget();
+            }
         } else {
             self.models.clear();
         }
@@ -117,7 +136,7 @@ impl State {
         self.work = key;
         self.shown_ticket = self.ticket;
         self.model = Some(model.clone());
-        self.viewer.set_model(Some(Shape::Model(model.clone())), reload || early);
+        self.viewer.set_model(Some(Shape::Model(model.clone())), if early { Entry::Again } else { entry });
         self.file = Some(path.clone());
         if !reload {
             (self.repo, self.dirty, self.truncated, self.points) = (None, false, false, vec![]);
@@ -140,7 +159,7 @@ impl State {
                     let file = file.clone();
                     line.tell(move |s, _| {
                         if s.file.as_ref() == Some(&file) {
-                            s.load_file(&file, true, |_, _| {});
+                            s.load_file(&file, Entry::Again, |_, _| {});
                         }
                     })
                 })
@@ -224,7 +243,7 @@ impl State {
         let Some(i) = self.asked.as_ref().and_then(|a| l.iter().position(|x| x == a)) else { return };
         if l.len() > 1 {
             let next = l[(i as isize + by).rem_euclid(l.len() as isize) as usize].clone();
-            self.open_file(&next);
+            self.switch_to(&next);
         }
     }
 

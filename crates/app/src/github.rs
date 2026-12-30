@@ -4,6 +4,7 @@ use crate::place::Panel;
 use crate::state::{Side, State, Tab};
 use facet_library::Status;
 use facet_library::github::{self, Bundle, GitHub, Link, Place, Problem, Pull, PullModel, PullModels, Reach, RepoItem, address_of, read_link};
+use facet_view::Entry;
 use rune::{TextEdit, Tx};
 use std::collections::HashMap;
 
@@ -287,9 +288,9 @@ impl State {
         let (new, old) = (at(&p.head, &m.path), at(base, &m.from));
         self.close_tree();
         match m.status {
-            Status::Removed => self.open_file(&old),
-            Status::Added => self.open_file(&new),
-            _ => self.load_file(&new, false, move |s, _| s.compare(Side::File(old), Side::Work, false, false)),
+            Status::Removed => self.switch_to(&old),
+            Status::Added => self.switch_to(&new),
+            _ => self.load_file(&new, Entry::Switched, move |s, _| s.compare(Side::File(old), Side::Work, false, false)),
         }
     }
 }

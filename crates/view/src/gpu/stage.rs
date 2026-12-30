@@ -74,15 +74,13 @@ pub struct Shot {
     pub clear: bool,
     /// Looks from here instead of from the camera of the viewer.
     pub lens: Option<Lens>,
-    /// How strong the outline is, compared with how it usually is.
-    pub outline: f32,
     /// The most room for markers on dense meshes, in pixels.
     pub room: f64,
 }
 
 impl Shot {
     pub fn new(width: u32, height: u32, pixel: f32) -> Self {
-        Shot { width, height, pixel, clear: false, lens: None, outline: 1., room: ROOMY }
+        Shot { width, height, pixel, clear: false, lens: None, room: ROOMY }
     }
 }
 
@@ -602,7 +600,7 @@ impl Stage {
                 (*d, list)
             })
             .collect();
-        let lines = if line_frame.is_some() { what.lines.iter().map(|s| (*s, arena.add(&stroke(s, room(s.old), f.shot.outline)))).collect() } else { vec![] };
+        let lines = if line_frame.is_some() { what.lines.iter().map(|s| (*s, arena.add(&stroke(s, room(s.old))))).collect() } else { vec![] };
         Some(Job {
             which: pane.which,
             full,
@@ -937,14 +935,13 @@ fn skin(d: &Draw) -> DrawU {
     }
 }
 
-fn stroke(l: &Line, room: f32, outline: f32) -> DrawU {
+fn stroke(l: &Line, room: f32) -> DrawU {
     let grows = match l.strokes {
         Strokes::Changed { .. } => CHANGED_GROWS,
         Strokes::Travel => TRAVEL_GROWS,
         _ => 0.,
     };
-    let opacity = l.opacity * if l.strokes == Strokes::Outline { outline } else { 1. };
-    DrawU { color: with(l.color, opacity), a: [0., 0., 0., l.morph], b: [flag(l.old), room, l.behind, 0.], c: [l.width, grows, POINT_SIZE, 0.], ..DrawU::zeroed() }
+    DrawU { color: with(l.color, l.opacity), a: [0., 0., 0., l.morph], b: [flag(l.old), room, l.behind, 0.], c: [l.width, grows, POINT_SIZE, 0.], ..DrawU::zeroed() }
 }
 
 fn bounds_look() -> DrawU {

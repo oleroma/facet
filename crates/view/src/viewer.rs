@@ -75,6 +75,17 @@ impl Shape {
     }
 }
 
+/// What a model that comes into the view means for the camera.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Entry {
+    /// Shows the whole model from the usual side.
+    Fresh,
+    /// Another model, seen from where the camera is.
+    Switched,
+    /// The same model again, such as after its file changed.
+    Again,
+}
+
 /// Which version a part of the view shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Which {
@@ -269,15 +280,16 @@ impl Viewer {
         self.version += 1;
     }
 
-    /// Shows a model. `keep` leaves the camera where it is, for a file that changed on disk.
-    pub fn set_model(&mut self, shape: Option<Shape>, keep: bool) {
+    /// Shows a model. The first one is always shown whole.
+    pub fn set_model(&mut self, shape: Option<Shape>, entry: Entry) {
+        let entry = if self.now.is_none() { Entry::Fresh } else { entry };
         (self.old, self.diff) = (None, None);
         self.now = shape;
-        if !keep {
+        if entry != Entry::Again {
             self.up = None;
         }
         self.stand();
-        if !keep {
+        if entry == Entry::Fresh {
             self.frame(true);
         }
     }

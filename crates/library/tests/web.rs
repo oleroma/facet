@@ -427,7 +427,7 @@ fn keeps_pictures_under_plain_names_only() {
     let dir = tempfile::tempdir().unwrap();
     let c = cache::Cache::new(dir.path().into());
     c.put("t7-abcdef", b"x").unwrap();
-    assert!(c.get("t7-abcdef") == Some(b"x".to_vec()) && c.has("t7-abcdef") && !c.has("t7-abcdeg"));
+    assert!(c.get("t7-abcdef") == Some(b"x".to_vec()) && c.get("t7-abcdeg").is_none());
     assert!(c.put("../../evil-file", b"x").is_err());
 }
 

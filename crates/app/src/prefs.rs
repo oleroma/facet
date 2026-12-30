@@ -1,6 +1,7 @@
 //! What Facet remembers between sessions, in one small file.
 
 use crate::place::Widths;
+use crate::thumbs::Previews;
 use facet_library::shelf::Kept;
 use facet_view::Look;
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,7 @@ pub struct Prefs {
     pub look: Look,
     pub panels: Option<Panels>,
     pub widths: Widths,
+    pub previews: Previews,
     /// The repositories on GitHub that were added. The first is the one that opens next time.
     pub repositories: Vec<Kept>,
     pub bounds: Option<Bounds>,

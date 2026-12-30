@@ -6,12 +6,11 @@ use super::{bundles, github as hub};
 use crate::icons;
 use crate::state::{Side, State, Tab};
 use crate::theme::*;
-use crate::thumbs::{Advance, Going};
-use crate::words::{int, plural};
+use crate::words::int;
 use facet_library::archive::{self, in_zip};
 use facet_library::tree::{Folder, address_in, find_models, folder_tree, holds_path, match_in, name_of, repo_name};
 use facet_library::{Fresh, github, is_local};
-use rune::{Align, El, Icon, Key, Tx, col, el, icon, row, text};
+use rune::{El, Icon, Key, Tx, col, el, icon, row, text};
 use std::f32::consts::FRAC_PI_2;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -114,7 +113,7 @@ impl State {
     pub fn open_model(&mut self, address: &str) {
         self.close_tree();
         if self.file.as_deref() != Some(address) {
-            self.open_file(address);
+            self.switch_to(address);
         }
     }
     pub fn compare_old(&mut self, address: &str) {
@@ -211,18 +210,12 @@ fn who(s: &State, k: &Kit, choose: bool) -> El {
     }
 }
 
-/// Beside the name: the branch on GitHub, or how many models there are and the button that draws their previews.
+/// Beside the name: the branch on GitHub, or how many models there are.
 fn beside(s: &State, k: &Kit, root: &str, count: usize) -> Option<El> {
     if github::on_github(root) {
         return (s.tab == Tab::Files).then(|| branch(s, k, root));
     }
-    if !is_local(root) {
-        return None;
-    }
-    let running = s.thumbs.advance.as_ref().is_some_and(|a| a.root == root && a.state == Going::Running);
-    const WHY: &str = "Render the previews of every version in this repository now, so that they show at once later";
-    let prepare = (!running).then(|| k.ico(&icons::IMAGE_DOWN, "Render all previews", false).help(WHY).on_press(State::prepare_repo));
-    Some(row().grow(1.).items_center().justify_between().child(k.soft(int(count))).children(prepare))
+    is_local(root).then(|| k.soft(int(count)).grow(1.))
 }
 fn branch(s: &State, k: &Kit, root: &str) -> El {
     let t = &k.t;
@@ -288,8 +281,6 @@ fn shown(s: &State, k: &Kit) -> Vec<El> {
         Tab::Releases => "Find in releases",
         Tab::Builds => "Find in builds",
     };
-    let job = s.thumbs.advance.as_ref().filter(|a| a.root == t.root && tab == Tab::Files);
-    out.extend(job.map(|a| ahead(k, a)));
     let (frame, field) = k.find(FIND, &s.find, hint, |s| &mut s.find);
     let field = field.on_input_change(|s: &mut State, _| s.searched()).on_submit(|s: &mut State, tx| s.open_marked(tx)).on_input_key(|s: &mut State, e, tx| {
         match e.key {
@@ -465,36 +456,6 @@ pub fn entry(k: &Kit, p: Entry, act: impl Fn(&mut State) + 'static, after: impl 
         .child(words)
         .on_press(act);
     row().key(p.key).w_full().items_center().child(line).children(after)
-}
-
-/// How far the previews of the whole repository are.
-fn ahead(k: &Kit, a: &Advance) -> El {
-    let t = &k.t;
-    // Until every history is read, the number of versions is a guess that only grows.
-    let versions = if a.total > 0 { a.done as f32 / a.total as f32 } else { (a.models == a.of) as u8 as f32 };
-    let share = if a.of > 0 { a.models as f32 / a.of as f32 * versions } else { 1. };
-    let ready = a.done - a.left;
-    let words = match a.state {
-        Going::Done if a.total == 0 => "No versions to render".into(),
-        Going::Done => format!("{} {} ready", plural(ready, "preview"), if ready == 1 { "is" } else { "are" }),
-        Going::Stopped => format!("Stopped at {} of {}", int(a.done), int(a.total)),
-        Going::Running => format!("Rendering previews, {} of {}{}", int(a.done), int(a.total), if a.models < a.of { "+" } else { "" }),
-    };
-    let left = if a.left > 0 { format!(", {} left out", int(a.left)) } else { String::new() };
-    let words = text(words + &left).font(SMALL).color(t.soft).wrap().align(Align::Start).grow(1.).min_w(0.);
-    let words = if a.left > 0 { words.help("These versions are too large, cannot be read, or are not on this computer") } else { words };
-    let (name, state) = match a.state {
-        Going::Running => ("Stop", a.state),
-        Going::Stopped => ("Continue", a.state),
-        Going::Done => ("Hide", a.state),
-    };
-    let button = el().px(7.).py(2.).radius(5.).hover_fill(t.hover).child(text(name).font(SMALL).color(t.ink)).on_press(move |s: &mut State| match state {
-        Going::Running => s.thumbs.stop(),
-        Going::Stopped => s.prepare_repo(),
-        Going::Done => s.thumbs.advance = None,
-    });
-    let bar = row().w_full().h(2.).fill(t.line).children((a.state != Going::Done).then(|| el().h(2.).w_frac(share.clamp(0., 1.)).fill(t.add)));
-    col().key("ahead").w_full().mt(4.).child(row().w_full().pl(12.).pr(8.).py(7.).gap(8.).items_center().child(words).child(button)).child(bar)
 }
 
 pub fn is_from(s: &State, source: &str) -> bool {

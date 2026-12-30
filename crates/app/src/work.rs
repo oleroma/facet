@@ -34,9 +34,9 @@ impl Source {
     }
 
     /// Reads a version for a small picture: without its images, and not if it is bigger than `limit`.
-    pub fn preview(&self, lib: &Library, local: bool, limit: u64, too_large: &str) -> Res<Model> {
+    pub fn preview(&self, lib: &Library, limit: u64, too_large: &str) -> Res<Model> {
         let Source::Commit { root, revision: r } = self else { return self.read(lib, None).map(|m| m.0) };
-        let data = lib.blob(root, &r.blob, local)?;
+        let data = lib.blob(root, &r.blob, false)?;
         if data.len() as u64 > limit {
             return Err(too_large.into());
         }

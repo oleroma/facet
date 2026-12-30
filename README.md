@@ -7,7 +7,7 @@ Opens STL, OBJ, GLB, glTF, PLY, 3MF, FBX, DAE, OFF, 3DS, AMF and WRL. Git LFS fi
 ## Using it
 
 - Open a file with the Open button, by dropping it on the window, or by making Facet the default viewer (Settings, App).
-- The panel on the left shows the repository as a tree of the folders that hold models. Click a model to open it. Models that git ignores are left out, until you open one from an ignored folder: then that folder's models show too, until Facet quits. Names in green are not committed yet, names in yellow have changed since the last commit. Type in "Find a model" to search them by file or folder name; Up, Down and Enter open one.
+- The panel on the left shows the repository as a tree of the folders that hold models. Click a model to open it; the camera stays where it is, and Home or F shows the whole model. Models that git ignores are left out, until you open one from an ignored folder: then that folder's models show too, until Facet quits. Names in green are not committed yet, names in yellow have changed since the last commit. Type in "Find a model" to search them by file or folder name; Up, Down and Enter open one.
 - A zip opens like a model. The panel then shows the models in it, and the one with the open model's name can be compared. "Compare with" takes a zip too.
 - Drag the edge of a side panel to resize it, or double-click the edge to reset it.
 - Pick a version in the history to compare it with the current file, "What this commit changed" to see one commit, or "Compare with" for any other file. Dropping a file with Ctrl held compares it too.
@@ -43,7 +43,13 @@ Public files need no sign-in. For private repositories, for history and for buil
 
 ### Previews
 
-Every version in the history has a small picture of what it changed. Facet draws the ones on screen first and keeps them in its settings folder, so each is drawn only once. The picture button above the repository's models draws all of them in advance: every version of every model. It can be stopped and goes on later where it was. It never downloads anything, so versions that are only on a server (Git LFS, partial clones) are left out, as are files over 80 MB.
+Every version in the history has a small picture, always from the same side and without perspective. The switch above them says what they show. Whichever it is, clicking a version compares it with the open file:
+
+- Plain (the default): the version alone.
+- Changed: what its commit changed.
+- Compare: how the current file differs from it.
+
+Facet draws only the pictures that are on screen. It keeps those of Plain and Changed in its settings folder, so each is drawn once. Those of Compare are drawn again each time, because the current file changes. Files over 80 MB (20 MB on GitHub) have no picture.
 
 ## Settings
 
@@ -51,7 +57,7 @@ They are in the settings panel (V) and are kept between sessions, except those t
 
 - **Look:** Clean (the default: fastest, shows only changes, and smooths the picture once the view is still) or Detailed (shadows, corner shading, markers), antialiasing, refining when still, resolution.
 - **Light:** environment, brightness, direction, exposure, corner shading, shadows, tone.
-- **Model:** colour, smooth shading, outline edges, wireframe, marking inside-out faces.
+- **Model:** colour, smooth shading, outline edges (off by default), wireframe, marking inside-out faces.
 - **Camera and backdrop:** field of view, orthographic, inertia, grid, backdrop, up axis.
 - **Trackpad:** which keys turn the view while held (Shift by default), and speed.
 - **Differences:** colours (Git, colour-blind, neon), which markers to show, and whether new triangles on an unchanged curve count as changes.

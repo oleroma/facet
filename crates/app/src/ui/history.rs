@@ -5,7 +5,7 @@ use super::stage::{badge, change_name};
 use crate::icons;
 use crate::state::{HistoryTab, Side, State};
 use crate::theme::*;
-use crate::thumbs::{Kind, Thumb, places};
+use crate::thumbs::{Kind, Previews, Thumb, places};
 use crate::words::{ago, bytes, int, num};
 use facet_engine::diff::{Change, Region};
 use facet_library::{NoRepo, Revision, archive::in_zip};
@@ -31,7 +31,12 @@ pub fn panel(s: &State, k: &Kit) -> El {
         );
     let inside = if changes { regions(s, k) } else { versions(s, k) };
     let list = col().key(if changes { "changes" } else { "versions" }).w_full().grow(1.).min_h(0.).scroll(Default::default()).child(col().w_full().padding(10.).children(inside));
-    col().key("history").fill(k.t.panel).clip().child(tabs).child(k.rule()).child(list)
+    const SHOWN: [(Previews, &str); 3] = [(Previews::Plain, "Plain"), (Previews::Changed, "Changed"), (Previews::Compare, "Compare")];
+    let kinds = (!changes && n > 0).then(|| {
+        let pick = k.seg(&SHOWN, |p| p == s.prefs.previews, State::set_previews);
+        el().w_full().px(10.).pt(8.).child(pick).help("What the pictures show: the model alone, what each commit changed, or how the current file differs")
+    });
+    col().key("history").fill(k.t.panel).clip().child(tabs).child(k.rule()).children(kinds).child(list)
 }
 
 // ---- Changes ----
@@ -177,8 +182,7 @@ fn card(s: &State, k: &Kit, r: &Revision, i: usize) -> El {
     let t = &k.t;
     let is = |side: Option<&Side>| matches!(side, Some(Side::Commit(h)) if *h == r.hash);
     let (old, new) = (is(s.old_side()), is(Some(s.new_side())));
-    let before = s.revisions.get(i + 1).map(|p| p.hash.clone());
-    let own = new && matches!((s.old_side(), &before), (Some(Side::Commit(h)), Some(b)) if h == b);
+    let sides = s.current_sides(i);
     let edge = match () {
         _ if old => t.del,
         _ if new => t.add,
@@ -205,23 +209,23 @@ fn card(s: &State, k: &Kit, r: &Revision, i: usize) -> El {
         .child(k.soft(format!("{}, {}", r.author, ago(&r.date))).truncate().w_full().help(r.date.clone()))
         .child(meta);
 
-    let hash = r.hash.clone();
-    let main = col().w_full().label("Overlay this version on the current file").child(picture(k, thumb, old, new)).child(message).on_press(move |s: &mut State| {
-        let on = matches!(s.old_side(), Some(Side::Commit(h)) if *h == hash) && *s.new_side() == Side::Work;
-        if on { s.stop_compare() } else { s.compare(Side::Commit(hash.clone()), Side::Work, false, false) }
-    });
+    let main = col()
+        .w_full()
+        .label("Overlay this version on the current file")
+        .child(picture(k, thumb, old, new))
+        .child(message)
+        .on_press(move |s: &mut State| s.toggle_compare(sides.clone()));
     let web = s.repo.as_ref().and_then(|x| x.as_ref().ok()).and_then(|x| x.web.clone());
     let h = k.pick(30., 40.);
-    let what = before.map(|before| {
-        let hash = r.hash.clone();
+    let what = s.commit_sides(i).map(|sides| {
+        let own = s.compares(&sides);
         let words = match (own, small) {
             (true, _) => "Showing this commit",
             (false, true) => "What changed",
             (false, false) => "What this commit changed",
         };
         let e = row().grow(1.).h(h).center().fill(if own { t.raise } else { NOTHING }).hover_fill(t.raise).hover_group();
-        e.child(text(words).font(SMALL).color(if own { t.ink } else { t.soft }).group_color(t.ink))
-            .on_press(move |s: &mut State| if own { s.stop_compare() } else { s.compare(Side::Commit(before.clone()), Side::Commit(hash.clone()), false, false) })
+        e.child(text(words).font(SMALL).color(if own { t.ink } else { t.soft }).group_color(t.ink)).on_press(move |s: &mut State| s.toggle_compare(sides.clone()))
     });
     let link = web.map(|w| {
         let url = format!("{w}/commit/{}", r.hash);
@@ -232,7 +236,7 @@ fn card(s: &State, k: &Kit, r: &Revision, i: usize) -> El {
         col().w_full().child(k.rule()).child(row().w_full().items_center().child(what).children(link))
     });
     let e = col()
-        .key(format!("card-{}", r.hash))
+        .key(format!("card-{}-{}", r.hash, s.thumbs.round()))
         .w_full()
         .clip_rounded(11.)
         .radius(11.)
@@ -264,12 +268,12 @@ fn picture(k: &Kit, thumb: Option<&Thumb>, old: bool, new: bool) -> El {
     }
 }
 
-/// What a version changed, in a few numbers.
+/// The difference that the picture shows, in a few numbers.
 fn delta(k: &Kit, thumb: Option<&Thumb>) -> Option<El> {
     let f = thumb?.facts?;
     let count = |n: usize, sign: &str, color| (n > 0).then(|| text(format!("{sign}{}", int(n))).font(bold(12.)).color(color));
     Some(match f.kind {
-        Kind::Failed => return None,
+        Kind::Plain | Kind::Failed => return None,
         Kind::First => k.soft("first version"),
         Kind::Same => k.soft("same geometry"),
         Kind::Topo => k.soft("same shape, new triangles"),

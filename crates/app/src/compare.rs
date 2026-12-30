@@ -8,7 +8,7 @@ use facet_engine::rigid::align;
 use facet_engine::scene::material_changes;
 use facet_engine::vec::V3;
 use facet_library::Res;
-use facet_view::{Look, Mode, Shade, Shape};
+use facet_view::{Entry, Look, Mode, Shade, Shape};
 use rune::Tx;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
@@ -25,13 +25,13 @@ pub fn blended(m: Mode) -> bool {
 }
 
 /// What is needed of a side to load it from another thread.
-struct Wanted {
-    key: String,
-    source: Source,
+pub struct Wanted {
+    pub key: String,
+    pub source: Source,
 }
 
 impl State {
-    fn wanted(&self, side: &Side) -> Option<Wanted> {
+    pub fn wanted(&self, side: &Side) -> Option<Wanted> {
         Some(match side {
             Side::Work => Wanted { key: self.work.clone(), source: Source::File(self.file.clone()?) },
             Side::File(a) => Wanted { key: format!("file|{a}"), source: Source::File(a.clone()) },
@@ -83,7 +83,7 @@ impl State {
 
     fn show_version(&mut self, m: Arc<Model>) {
         if !self.model.as_ref().is_some_and(|now| Arc::ptr_eq(now, &m)) {
-            self.viewer.set_model(Some(Shape::Model(m.clone())), true);
+            self.viewer.set_model(Some(Shape::Model(m.clone())), Entry::Again);
             self.model = Some(m);
         }
     }
@@ -275,8 +275,24 @@ impl State {
         }
         if let Some(hash) = self.revisions.get(to as usize).map(|r| r.hash.clone()) {
             tx.scroll_into_view(format!("rev-{hash}"));
-            self.compare(Side::Commit(hash), Side::Work, false, false);
+            let (old, new) = self.current_sides(to as usize);
+            self.compare(old, new, false, false);
         }
+    }
+    /// What the commit of a version changed, unless it is the first one.
+    pub fn commit_sides(&self, i: usize) -> Option<(Side, Side)> {
+        Some((Side::Commit(self.revisions.get(i + 1)?.hash.clone()), Side::Commit(self.revisions[i].hash.clone())))
+    }
+    /// What selecting a version compares: that version with the open file.
+    pub fn current_sides(&self, i: usize) -> (Side, Side) {
+        (Side::Commit(self.revisions[i].hash.clone()), Side::Work)
+    }
+    pub fn compares(&self, (old, new): &(Side, Side)) -> bool {
+        self.compare.as_ref().is_some_and(|c| c.old == *old && c.new == *new)
+    }
+    /// Compares these, or stops when they are compared already.
+    pub fn toggle_compare(&mut self, sides: (Side, Side)) {
+        if self.compares(&sides) { self.stop_compare() } else { self.compare(sides.0, sides.1, false, false) }
     }
 
     pub fn hold(&mut self, on: bool) {
