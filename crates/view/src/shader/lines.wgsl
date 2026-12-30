@@ -12,6 +12,7 @@ struct Stroke {
     @location(0) @interpolate(flat) ends: vec4f,    // both ends in pixels
     @location(1) @interpolate(flat) depth: vec3f,   // depth at both ends, half the width
     @location(2) @interpolate(flat) look: vec3f,    // size of the change; 1 for new triangles only; 1 inside a flat face
+    @location(3) @interpolate(flat) part: vec2f,    // from where to where along the line this is
 }
 
 const OUTLINE = 0;
@@ -20,31 +21,44 @@ const TRAVEL = 2;
 
 fn on_screen(c: vec4f) -> vec2f { return vec2f(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * F.screen.xy; }
 
+// How far around the picture lines are kept, where 1 is its edge.
+const AROUND = 1.5;
+
+// Leaves of a part of a line what is on the inner side of a plane, given how far inside both ends of the whole line are.
+// Nothing is left when it ends before it begins.
+fn cut(part: vec2f, da: f32, db: f32) -> vec2f {
+    if da < 0.0 && db < 0.0 { return vec2f(1.0, 0.0); }
+    if da < 0.0 { return vec2f(max(part.x, da / (da - db)), part.y); }
+    if db < 0.0 { return vec2f(part.x, min(part.y, da / (da - db))); }
+    return part;
+}
+
 fn stroke(i: u32, a0: vec3f, b0: vec3f, width: f32, look: vec3f, shown: bool) -> Stroke {
-    let nothing = Stroke(vec4f(2.0, 2.0, 2.0, 1.0), vec4f(0.0), vec3f(0.0), vec3f(0.0));
+    let nothing = Stroke(vec4f(2.0, 2.0, 2.0, 1.0), vec4f(0.0), vec3f(0.0), vec3f(0.0), vec2f(0.0));
     if !shown { return nothing; }
     var m = F.view;
     if D.b.w > 0.5 { m = F.world; }
-    var a = m * vec4f(a0, 1.0);
-    var b = m * vec4f(b0, 1.0);
-    // Keep the part in front of the eye, and the part that the section leaves.
-    for (var k = 0; k < 2; k++) {
-        var da = 1.0;
-        var db = 1.0;
-        if k == 0 && F.lens.z > 0.5 {
-            let near = F.proj[3][2] / F.proj[2][2] * 1.0001;
-            da = -a.z - near;
-            db = -b.z - near;
-        }
-        if k == 1 && F.cap.w > 0.5 && D.b.w < 0.5 {
-            da = dot(a.xyz, F.clip.xyz) + F.clip.w;
-            db = dot(b.xyz, F.clip.xyz) + F.clip.w;
-        }
-        if da <= 0.0 && db <= 0.0 { return nothing; }
-        if da < 0.0 { a = mix(a, b, da / (da - db)); } else if db < 0.0 { b = mix(b, a, db / (db - da)); }
+    let a = m * vec4f(a0, 1.0);
+    let b = m * vec4f(b0, 1.0);
+    let pa = F.proj * a;
+    let pb = F.proj * b;
+    // Keep the part in front of the eye, that the section leaves, and that is near the picture. An edge that passes
+    // close to the eye ends a million pixels away, more than the graphics chips of phones can place.
+    var part = vec2f(0.0, 1.0);
+    if F.lens.z > 0.5 {
+        let near = F.proj[3][2] / F.proj[2][2] * 1.0001;
+        part = cut(part, -a.z - near, -b.z - near);
     }
-    let ca = F.proj * a;
-    let cb = F.proj * b;
+    if F.cap.w > 0.5 && D.b.w < 0.5 {
+        part = cut(part, dot(a.xyz, F.clip.xyz) + F.clip.w, dot(b.xyz, F.clip.xyz) + F.clip.w);
+    }
+    part = cut(part, pa.w * AROUND - pa.x, pb.w * AROUND - pb.x);
+    part = cut(part, pa.w * AROUND + pa.x, pb.w * AROUND + pb.x);
+    part = cut(part, pa.w * AROUND - pa.y, pb.w * AROUND - pb.y);
+    part = cut(part, pa.w * AROUND + pa.y, pb.w * AROUND + pb.y);
+    if part.x > part.y { return nothing; }
+    let ca = F.proj * mix(a, b, part.x);
+    let cb = F.proj * mix(a, b, part.y);
     let sa = on_screen(ca);
     let sb = on_screen(cb);
     let h = width * F.depth_scale.z * 0.5;
@@ -55,7 +69,7 @@ fn stroke(i: u32, a0: vec3f, b0: vec3f, width: f32, look: vec3f, shown: bool) ->
     let side = f32(i >> 1u) * 2.0 - 1.0;
     let p = mix(sa, sb, along) + (vec2f(-dir.y, dir.x) * side + dir * (along * 2.0 - 1.0)) * (h + 1.0);
     let at = p / F.screen.xy * 2.0 - 1.0;
-    return Stroke(vec4f(at.x, -at.y, 0.0, 1.0), vec4f(sa, sb) + F.screen.zwzw, vec3f(ca.z / ca.w, cb.z / cb.w, h), look);
+    return Stroke(vec4f(at.x, -at.y, 0.0, 1.0), vec4f(sa, sb) + F.screen.zwzw, vec3f(ca.z / ca.w, cb.z / cb.w, h), look, part);
 }
 
 fn warp(p: vec3f, to: vec3f) -> vec3f {
@@ -142,7 +156,7 @@ fn ink(c: Stroke, kind: i32) -> vec4f {
     }
     if kind == TRAVEL {
         color = hot(F.moved.rgb, k) * 1.15;
-        o *= mix(0.25, 1.0, t) * clamp(D.b.y / (12.0 * px), 0.0, 1.0);
+        o *= mix(0.25, 1.0, mix(c.part.x, c.part.y, t)) * clamp(D.b.y / (12.0 * px), 0.0, 1.0);
     }
     o *= mix(D.b.z, 1.0, seen(a, c.ends.zw, c.depth, t));
     // The colors of the screen, already multiplied: these pixels go on top of the finished picture.
