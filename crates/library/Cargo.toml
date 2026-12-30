@@ -10,10 +10,12 @@ publish.workspace = true
 base64 = "0.22"
 facet-engine = { path = "../engine" }
 percent-encoding = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-ureq = "3"
+# ring, not aws-lc: that one needs CMake to build on Windows.
+ureq = { version = "3", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 
 [lints]
 workspace = true

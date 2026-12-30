@@ -2,7 +2,9 @@
 
 use crate::Res;
 use std::io::Read;
+use std::sync::Arc;
 use std::time::Duration;
+use ureq::tls::TlsConfig;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Request {
@@ -53,8 +55,14 @@ pub struct Internet {
 
 impl Default for Internet {
     fn default() -> Self {
+        // Deprecated for lacking post-quantum keys, which GitHub doesn't ask for; its
+        // replacement, aws-lc, needs CMake on the PC.
+        #[expect(deprecated)]
+        let ring = rustls::crypto::ring::default_provider();
+        let tls = TlsConfig::builder().unversioned_rustls_crypto_provider(Arc::new(ring)).build();
         let agent = |redirects| {
             ureq::Agent::config_builder()
+                .tls_config(tls.clone())
                 .http_status_as_error(false)
                 .https_only(true)
                 .max_redirects(redirects)
