@@ -209,6 +209,8 @@ pub struct Viewer {
     pub max: V3,
     /// From the model to the world, where Y is up.
     pub root: M4,
+    /// The way up that someone chose for this model, instead of the usual one of its format.
+    up: Option<Up>,
     /// Counts changes of what is shown, other than the camera's.
     pub version: u64,
 }
@@ -227,6 +229,7 @@ impl Default for Viewer {
             min: [-1.; 3],
             max: [1.; 3],
             root: IDENTITY,
+            up: None,
             version: 0,
         };
         v.measure();
@@ -269,12 +272,28 @@ impl Viewer {
     /// Shows a model. `keep` leaves the camera where it is, for a file that changed on disk.
     pub fn set_model(&mut self, shape: Option<Shape>, keep: bool) {
         (self.old, self.diff) = (None, None);
-        self.root = if shape.as_ref().is_some_and(|s| s.up() == Up::Z) { axis_angle([1., 0., 0.], -FRAC_PI_2) } else { IDENTITY };
         self.now = shape;
-        self.measure();
+        if !keep {
+            self.up = None;
+        }
+        self.stand();
         if !keep {
             self.frame(true);
         }
+    }
+
+    /// Which way of the model is up on screen.
+    pub fn up(&self) -> Up {
+        self.up.or(self.now.as_ref().map(Shape::up)).unwrap_or(Up::Y)
+    }
+    pub fn set_up(&mut self, up: Up) {
+        self.up = Some(up);
+        self.stand();
+        self.frame(true);
+    }
+    fn stand(&mut self) {
+        self.root = if self.up() == Up::Z { axis_angle([1., 0., 0.], -FRAC_PI_2) } else { IDENTITY };
+        self.measure();
     }
 
     pub fn set_diff(&mut self, d: Option<(Arc<Model>, Arc<Diff>)>) {
@@ -527,6 +546,14 @@ impl Viewer {
         let [w, h] = self.camera.size;
         let [x, y] = self.camera.lens(w / h).project(p)?;
         Some([(x + 1.) / 2. * w, (1. - y) / 2. * h])
+    }
+
+    /// Like `project`, in the half that shows the new version when side by side.
+    pub fn project_now(&self, p: V3) -> Option<[f64; 2]> {
+        let [w, h] = self.camera.size;
+        let [px, py, pw, ph] = self.panes().last()?.full;
+        let [x, y] = self.camera.lens(w * pw / (h * ph)).project(p)?;
+        Some([(px + (x + 1.) / 2. * pw) * w, (py + (1. - y) / 2. * ph) * h])
     }
 
     /// The version that shows at a point.

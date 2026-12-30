@@ -1,11 +1,13 @@
 //! Draws the view on the graphics card.
 
+mod blit;
 mod kit;
 mod model;
 mod room;
 mod stage;
 mod uniform;
 
+pub use blit::{Blit, Spot};
 pub use kit::{Kit, most_samples};
 pub use stage::{Picture, SAVED_SAMPLES, Shot, Stage};
 

@@ -1,0 +1,34 @@
+[package]
+name = "facet"
+description = "Shows 3D models beside their git history and what changed between two versions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "facet_app"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+facet-engine = { path = "../engine" }
+facet-library = { path = "../library" }
+facet-view = { path = "../view" }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+rune = { workspace = true, features = ["woff2"] }
+rune-gpu.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true
