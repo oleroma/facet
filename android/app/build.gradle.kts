@@ -120,7 +120,8 @@ abstract class CargoBuild @Inject constructor(private val exec: ExecOperations, 
 
     private companion object {
         const val TARGET = "aarch64-linux-android"
-        const val API = 36
+        // The newest one this NDK has libraries for; older ones run on newer phones.
+        const val API = 35
     }
 }
 val cargoBuild by tasks.registering(CargoBuild::class) {
