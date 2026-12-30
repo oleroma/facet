@@ -28,5 +28,5 @@ jobs:
     with:
       checks: ${{ inputs.checks }}
       runner: windows-latest
-      timeout: 60
+      timeout: 100 # about 70 minutes when nothing is cached: Rune is compiled once per system
     secrets: inherit

@@ -4,7 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source .agents/hooks/tools/rust.sh
-cargo test --workspace --locked
+# As a release, so the build after it reuses what this compiled: Rune takes most of the time.
+cargo test --workspace --release --locked
 # The Android app's own tests, only when the branch changed that app (parts).
 parts="$(bash .agents/python parts)"
 grep -qx apk <<<"$parts" || exit 0
