@@ -19,19 +19,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 100
+  # The same machines as in fallback.yml.
+  warm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: exe, runner: windows-latest }
+          - { part: apk, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.agents/hooks/tools
+        with:
+          part: ${{ matrix.part }}
       - env:
           BUILD_NUMBER: 0 # only fills the caches, so it claims no number
-        run: bash .agents/hooks/build
+        run: bash .agents/hooks/build ${{ matrix.part }}
       # What the quick-test hook compiles, without running the tests.
-      - run: |
-          cargo test --workspace --locked --no-run
-          cd android && ./gradlew compileDebugUnitTestKotlin
+      - if: matrix.part == 'exe'
+        run: cargo test --workspace --release --locked --no-run
+      - if: matrix.part == 'apk'
+        run: cd android && ./gradlew compileDebugUnitTestKotlin

@@ -2,21 +2,22 @@ name: Tools
 description: What the CI machine needs before the hooks run, for fallback.yml and cache.yml
 inputs:
   part:
-    description: The part this machine builds, in a repo that shares a build among several
+    description: "The app this machine builds: exe or apk"
     default: ""
 runs:
   using: composite
   steps:
     # Rust comes with the machine and reads its version from rust-toolchain.toml.
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      id: rust
       with:
         path: |
           ~/.cargo/registry
           ~/.cargo/git/db
           build/target
           build/tools
-        key: cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-        restore-keys: cargo-
+        key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+        restore-keys: cargo-${{ runner.os }}-
     - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
       with:
         distribution: temurin
@@ -32,5 +33,30 @@ runs:
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.gradle/caches/build-cache-1
-        key: gradle-build-cache-${{ github.run_id }}
-        restore-keys: gradle-build-cache-
+        key: gradle-build-cache-${{ runner.os }}-${{ github.run_id }}
+        restore-keys: gradle-build-cache-${{ runner.os }}-
+    # Rune takes most of an hour to compile, so what it made is saved at once, before anything can fail.
+    # Errors in Facet's own code don't matter here: the build finds them again and shows them.
+    - if: steps.rust.outputs.cache-hit != 'true'
+      id: rune
+      shell: bash
+      env:
+        PART: ${{ inputs.part }}
+      run: |
+        if [ "$PART" = apk ]; then
+          (cd android && ./gradlew cargoBuild) || true
+          made=build/target/aarch64-linux-android/release
+        else
+          cargo test --workspace --release --locked --no-run || true
+          made=build/target/release
+        fi
+        if compgen -G "$made/deps/librune-*.rlib"; then echo "made=true" >> "$GITHUB_OUTPUT"; fi
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      if: steps.rune.outputs.made == 'true'
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git/db
+          build/target
+          build/tools
+        key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}

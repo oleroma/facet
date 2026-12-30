@@ -3,8 +3,9 @@ name: Fallback build
 # The CI build of a feature branch (AGENTS.md step 3), started by agent-build ci:
 #   gh workflow run fallback.yml --ref <branch> -f checks=false
 # With checks=true (agent-check ci, before the merge) it only runs the full checks. It never runs on a push.
-# What it does is in build.yml, the same in every repo; this file says on which machine.
-# Facet's installer builds only on Windows, so everything runs there, the Android app too.
+# What it does is in build.yml, the same in every repo; this file says on which machines.
+# The Windows app needs Microsoft's linker, so Windows. The Android app builds on Linux at the same time,
+# which is much faster than after it. An app that the branch didn't change isn't built.
 on:
   workflow_dispatch:
     inputs:
@@ -23,10 +24,63 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+      number: ${{ steps.number.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.agents/ci/ping
+        with:
+          state: started
+      - id: parts
+        run: parts="$(bash .agents/python parts | xargs)" && [ -n "$parts" ] && echo "parts=$parts" >> "$GITHUB_OUTPUT"
+      - id: number
+        if: ${{ !inputs.checks }}
+        run: n="$(bash .agents/build-number)" && [ -n "$n" ] && echo "number=$n" >> "$GITHUB_OUTPUT"
+
+  # A first build takes most of an hour, because it compiles Rune.
+  exe:
+    needs: start
+    if: ${{ contains(needs.start.outputs.parts, 'exe') }}
     uses: ./.github/workflows/build.yml
     with:
       checks: ${{ inputs.checks }}
       runner: windows-latest
-      timeout: 100 # about 70 minutes when nothing is cached: Rune is compiled once per system
+      timeout: 90
+      part: exe
+      number: ${{ needs.start.outputs.number }}
     secrets: inherit
+  apk:
+    needs: start
+    if: ${{ contains(needs.start.outputs.parts, 'apk') }}
+    uses: ./.github/workflows/build.yml
+    with:
+      checks: ${{ inputs.checks }}
+      runner: ubuntu-latest
+      timeout: 60
+      part: apk
+      number: ${{ needs.start.outputs.number }}
+    secrets: inherit
+
+  end:
+    needs: [start, exe, apk]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # An app that the branch didn't change was skipped, which is fine.
+      - if: ${{ needs.start.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKS: ${{ inputs.checks }}
+          VERSION: ${{ needs.exe.outputs.version || needs.apk.outputs.version }}
+        run: |
+          if [ "$CHECKS" = true ]; then bash .agents/python ci-mark checked; else bash .agents/python ci-mark built "$VERSION"; fi
+      - if: ${{ always() }}
+        uses: ./.agents/ci/ping
+        with:
+          state: ended

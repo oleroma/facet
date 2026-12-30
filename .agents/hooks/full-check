@@ -4,9 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source .agents/hooks/tools/rust.sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-parts="$(bash .agents/python parts)"
+parts="${1:-$(bash .agents/python parts)}"
+if [ "${1:-}" != apk ]; then
+  cargo fmt --all --check
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+fi
 grep -qx apk <<<"$parts" || exit 0
 cd android
 ./gradlew lintDebug
