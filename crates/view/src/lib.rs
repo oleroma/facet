@@ -8,4 +8,4 @@ pub mod painter;
 pub mod viewer;
 
 pub use look::{Look, Mode, Quality, Shade};
-pub use viewer::{Shape, Viewer};
+pub use viewer::{Entry, Shape, Viewer};

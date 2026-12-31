@@ -2,6 +2,7 @@
 
 use super::bits::{Kit, More};
 use super::mark;
+use crate::column::Hand;
 use crate::icons;
 use crate::place::Panel;
 use crate::state::State;
@@ -24,9 +25,11 @@ pub fn title(s: &State, k: &Kit, cx: &Cx<State>) -> El {
     }
     bar = bar.child(k.ico(&icons::PANEL_LEFT, "Repository", p.tree).help_keys(["T"]).on_press(|s: &mut State| s.toggle(Panel::Tree)));
     if !small {
-        bar = bar
-            .child(k.ghosty(Some(&icons::FOLDER_OPEN), "Open", false).help("Open a model").help_keys(["Ctrl", "O"]).on_press(pick_file))
-            .child(k.ghosty(Some(&icons::LINK), "Repo link", false).help("Open a repository on GitHub by its name or a link").on_press(State::open_link));
+        bar = bar.child(k.ghosty(Some(&icons::FOLDER_OPEN), "Open", false).help("Open a model on the left").help_keys(["Ctrl", "O"]).on_press(pick_file)).child(
+            k.ghosty(Some(&icons::LINK), "Repo link", false)
+                .help("Open a repository on GitHub by its name or a link")
+                .on_press(|s: &mut State, tx: &mut Tx| s.open_link(Hand::Left, tx)),
+        );
     }
     bar = bar.child(crumb(s, k));
     let mut nav = row().gap(if small { 0. } else { 4. }).items_center();

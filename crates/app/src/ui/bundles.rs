@@ -1,8 +1,9 @@
-//! The other tabs of the repository panel: what pull requests change, and the files of releases and builds.
+//! The other tabs of a column: what pull requests change, and the files of releases and builds.
 
 use super::bits::Kit;
 use super::github::results;
-use super::tree::{Entry, entry, is_from, versus, zip_models};
+use super::tree::{Entry, entry, zip_models};
+use crate::column::{Column, Hand};
 use crate::github::{Loaded, bundles_key, pull_key};
 use crate::icons;
 use crate::state::{Opened, State, Tab};
@@ -10,14 +11,14 @@ use crate::words::{ago, bytes};
 use facet_library::Status;
 use facet_library::archive::{Archive, root_of};
 use facet_library::github::{Bundle, BundleState, Place, Pull, PullModel, PullState, address_of};
-use facet_library::tree::{address_in, find_models, holds, match_in, name_of};
+use facet_library::tree::{address_in, find_models, holds, name_of};
 use rune::{Color, El, Tx, col, row};
 
 const MERGED: u32 = 0xa371f7;
 
-pub fn list(s: &State, k: &Kit, repo: &str, tab: Tab) -> El {
-    let find = s.find.text.trim();
-    let rows = if tab == Tab::Pulls { pulls(s, k, repo, find) } else { bundles(s, k, repo, tab, find) };
+pub fn list(s: &State, k: &Kit, hand: Hand, repo: &str, tab: Tab) -> El {
+    let find = s.column(hand).find.text.trim();
+    let rows = if tab == Tab::Pulls { pulls(s, k, hand, repo, find) } else { bundles(s, k, hand, repo, tab, find) };
     let name = repo.to_string();
     col()
         .key(format!("{repo} {tab:?}"))
@@ -40,7 +41,7 @@ fn some<T: Clone>(l: Option<&Loaded<Vec<T>>>, fits: impl Fn(&T) -> bool) -> Opti
 
 // ---- Releases and builds ----
 
-fn bundles(s: &State, k: &Kit, repo: &str, kind: Tab, find: &str) -> Vec<El> {
+fn bundles(s: &State, k: &Kit, hand: Hand, repo: &str, kind: Tab, find: &str) -> Vec<El> {
     let l = some(s.hub.bundles.get(&bundles_key(repo, kind)), |b: &Bundle| found_in(s, b, find));
     if let (Some(Loaded::Failed(e)), Tab::Builds) = (&l, kind) {
         let repo = repo.to_string();
@@ -52,7 +53,7 @@ fn bundles(s: &State, k: &Kit, repo: &str, kind: Tab, find: &str) -> Vec<El> {
         Tab::Releases => "No release has a zip or a model.",
         _ => "No build has left files.",
     };
-    results(k, l.as_ref(), none, |b| col().key(format!("bundle {}", b.id)).w_full().children(bundle(s, k, b, if named(b, find) { "" } else { find })))
+    results(k, l.as_ref(), none, |b| col().key(format!("bundle {}", b.id)).w_full().children(bundle(s, k, hand, b, if named(b, find) { "" } else { find })))
 }
 fn named(b: &Bundle, find: &str) -> bool {
     holds(&format!("{} {}", b.title, b.about), find)
@@ -63,15 +64,19 @@ fn paths_of<'a>(s: &'a State, source: &str) -> &'a [String] {
 fn found_in(s: &State, b: &Bundle, find: &str) -> bool {
     find.is_empty() || named(b, find) || b.files.iter().any(|f| holds(&f.name, find) || !find_models(paths_of(s, &f.source), find).is_empty())
 }
-fn is_open(s: &State, key: &str) -> bool {
-    s.folded("", key).unwrap_or(false)
+fn is_open(c: &Column, key: &str) -> bool {
+    c.folded("", key).unwrap_or(false)
+}
+fn turn(s: &mut State, hand: Hand, key: &str) {
+    let c = s.column_mut(hand);
+    c.fold("", key, !is_open(c, key));
 }
 
-fn bundle(s: &State, k: &Kit, b: &Bundle, find: &str) -> Vec<El> {
+fn bundle(s: &State, k: &Kit, hand: Hand, b: &Bundle, find: &str) -> Vec<El> {
     let t = &k.t;
     let key = format!("{:?} {}", b.state, b.id);
     let gone = b.files.iter().all(|f| f.gone);
-    let open = !gone && (!find.is_empty() || is_open(s, &key));
+    let open = !gone && (!find.is_empty() || is_open(s.column(hand), &key));
     let (icon, color) = match b.state {
         BundleState::Release => (&icons::TAG, t.soft),
         BundleState::Passed => (&icons::CIRCLE_CHECK, t.add),
@@ -83,19 +88,19 @@ fn bundle(s: &State, k: &Kit, b: &Bundle, find: &str) -> Vec<El> {
         [b.about.clone(), ago(&b.date)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ")
     };
     let e = Entry { key: key.clone(), depth: 0, open: (!gone).then_some(open), icon, color, title: b.title.clone(), about, bad: false, off: gone, on: false, busy: None };
-    let mut out = vec![entry(k, e, move |s| s.fold("", &key, !is_open(s, &key)), [])];
+    let mut out = vec![entry(k, e, move |s| turn(s, hand, &key), [])];
     if open {
         for f in b.files.iter().filter(|f| !f.gone) {
             let zip = Archive { source: f.source.clone(), file: f.name.clone(), label: b.label.clone() };
-            out.extend(file(s, k, zip, f.size, if holds(&f.name, find) { "" } else { find }));
+            out.extend(file(s, k, hand, zip, f.size, if holds(&f.name, find) { "" } else { find }));
         }
     }
     out
 }
 
 /// One file of a release or a build: a zip that opens like a folder, or a model.
-fn file(s: &State, k: &Kit, zip: Archive, size: u64, find: &str) -> Vec<El> {
-    let (o, root, path) = (s.opened.get(&zip.source), root_of(&zip.source), s.open_path());
+fn file(s: &State, k: &Kit, hand: Hand, zip: Archive, size: u64, find: &str) -> Vec<El> {
+    let (o, root) = (s.opened.get(&zip.source), root_of(&zip.source));
     let whole = bytes(size);
     let busy = if let Some(Opened::Loading(got)) = o { Some(*got) } else { None };
     let coming = busy.map(|got| format!("Downloading, {} of {whole}", bytes(got)));
@@ -119,22 +124,16 @@ fn file(s: &State, k: &Kit, zip: Archive, size: u64, find: &str) -> Vec<El> {
             return vec![];
         }
         let address = address_in(&root, &zip.file);
-        let on = s.file.as_ref() == Some(&address);
+        let on = s.chosen(hand) == Some(&address);
         let e = match o {
             Some(Opened::Failed(why)) => Entry { about: why.clone(), bad: true, ..e },
             _ => Entry { on, ..e },
         };
-        let offer = !on && path.is_some_and(|p| match_in(std::slice::from_ref(&zip.file), &p).sure.is_some());
-        let (z, a) = (zip.clone(), address.clone());
-        let tag = versus(s, k, &address, offer, move |s| {
-            let a = a.clone();
-            s.open_archive(&z, move |s, _| s.compare_old(&a));
-        });
         let open = move |s: &mut State| {
             let address = address.clone();
-            s.open_archive(&zip, move |s, _| s.open_model(&address));
+            s.open_archive(&zip, move |s, _| s.choose(hand, &address));
         };
-        return vec![entry(k, e, open, tag.into_iter().chain(stop))];
+        return vec![entry(k, e, open, stop)];
     }
     let here = if let Some(Opened::Open(p)) = o { Some(p) } else { None };
     let paths = match here {
@@ -145,46 +144,39 @@ fn file(s: &State, k: &Kit, zip: Archive, size: u64, find: &str) -> Vec<El> {
     if !find.is_empty() && paths.is_empty() {
         return vec![];
     }
-    let open = here.is_some() && (!find.is_empty() || is_open(s, &zip.source));
+    let open = here.is_some() && (!find.is_empty() || is_open(s.column(hand), &zip.source));
     let e = match o {
         Some(Opened::Failed(why)) => Entry { about: why.clone(), bad: true, ..e },
         Some(Opened::Open(p)) if p.is_empty() => Entry { about: "No 3D models in it".into(), ..e },
         _ => e,
     };
     let e = Entry { open: Some(open), icon: &icons::FILE_ARCHIVE, ..e };
-    // Without a model of the same name in it, the zip itself offers the comparison, and asks which model is meant.
-    let unsure = open && find.is_empty() && !is_from(s, &zip.source) && !paths.is_empty() && path.is_some_and(|p| match_in(&paths, &p).sure.is_none());
-    let z = zip.clone();
-    let tag = versus(s, k, "", unsure, move |s| {
-        s.close_tree();
-        s.compare_in(z.clone());
-    });
     let press = move |s: &mut State| {
         if matches!(s.opened.get(&zip.source), Some(Opened::Open(_))) {
-            return s.fold("", &zip.source, !is_open(s, &zip.source));
+            return turn(s, hand, &zip.source);
         }
-        s.fold("", &zip.source, true);
+        s.column_mut(hand).fold("", &zip.source, true);
         s.open_archive(&zip, |_, _| {});
     };
-    let mut out = vec![entry(k, e, press, tag.into_iter().chain(stop))];
+    let mut out = vec![entry(k, e, press, stop)];
     if open {
-        out.extend(zip_models(s, k, &root, &paths, 2, !find.is_empty()));
+        out.extend(zip_models(s, k, hand, &root, &paths, 2, !find.is_empty()));
     }
     out
 }
 
 // ---- Pull requests ----
 
-fn pulls(s: &State, k: &Kit, repo: &str, find: &str) -> Vec<El> {
+fn pulls(s: &State, k: &Kit, hand: Hand, repo: &str, find: &str) -> Vec<El> {
     let l = some(s.hub.pulls.get(repo), |p: &Pull| holds(&format!("#{} {} {}", p.number, p.title, p.author), find));
     let none = if find.is_empty() { "No pull requests yet." } else { "No pull request like that." };
-    results(k, l.as_ref(), none, |p| pull(s, k, repo, p))
+    results(k, l.as_ref(), none, |p| pull(s, k, hand, repo, p))
 }
 
-fn pull(s: &State, k: &Kit, repo: &str, p: &Pull) -> El {
+fn pull(s: &State, k: &Kit, hand: Hand, repo: &str, p: &Pull) -> El {
     let t = &k.t;
     let key = pull_key(p);
-    let open = is_open(s, &key);
+    let open = is_open(s.column(hand), &key);
     let (color, state) = match p.state {
         PullState::Open => (t.add, "open"),
         PullState::Merged => (Color::srgb(MERGED), "merged"),
@@ -204,16 +196,16 @@ fn pull(s: &State, k: &Kit, repo: &str, p: &Pull) -> El {
         on: false,
         busy: None,
     };
-    let head = entry(k, e, move |s| s.fold("", &key, !is_open(s, &key)), []);
+    let head = entry(k, e, move |s| turn(s, hand, &key), []);
     let inside = open.then(|| {
         let (name, pull) = (repo.to_string(), p.clone());
         // Rows show what is asked for when they appear.
-        col().key(format!("in {}", p.head)).w_full().on_mount(move |s: &mut State, _| s.load_changed(&name, &pull)).children(changed(s, k, repo, p))
+        col().key(format!("in {}", p.head)).w_full().on_mount(move |s: &mut State, _| s.load_changed(&name, &pull)).children(changed(s, k, hand, repo, p))
     });
     col().key(format!("pull {}", p.number)).w_full().child(head).children(inside)
 }
 
-fn changed(s: &State, k: &Kit, repo: &str, p: &Pull) -> Vec<El> {
+fn changed(s: &State, k: &Kit, hand: Hand, repo: &str, p: &Pull) -> Vec<El> {
     let l = match s.hub.changed.get(&p.head) {
         None | Some(Loaded::Coming) => return vec![k.loading()],
         Some(Loaded::Failed(e)) => return vec![k.problem(e.clone())],
@@ -241,11 +233,11 @@ fn changed(s: &State, k: &Kit, repo: &str, p: &Pull) -> Vec<El> {
             about,
             bad: false,
             off: false,
-            on: s.file.as_ref() == Some(&address),
+            on: s.chosen(hand) == Some(&address),
             busy: None,
         };
         let (repo, p, base, m) = (repo.to_string(), p.clone(), l.base.clone(), m.clone());
-        entry(k, e, move |s| s.review(&repo, &p, &base, &m), [])
+        entry(k, e, move |s| s.review(hand, &repo, &p, &base, &m), [])
     };
     l.models.iter().map(one).collect()
 }

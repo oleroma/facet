@@ -103,6 +103,13 @@ pub fn pick(_: &State, tx: &mut Tx, then: impl FnOnce(&mut State, String, &mut T
         Err(e) => s.complain(format!("The dialog could not be opened: {e}")),
     });
 }
+pub fn pick_folder(tx: &mut Tx, then: impl FnOnce(&mut State, String) + Send + 'static) {
+    tx.open_folder(FileDialogOptions::default(), move |s: &mut State, r, _| match r {
+        Ok(Some(path)) => then(s, path.to_string_lossy().into_owned()),
+        Ok(None) => {}
+        Err(e) => s.complain(format!("The dialog could not be opened: {e}")),
+    });
+}
 pub fn save_picture(_: &State, name: String, png: Vec<u8>, tx: &mut Tx) {
     let home = std::env::home_dir().unwrap_or_default();
     let pictures = Some(home.join("Pictures")).filter(|p| p.is_dir()).unwrap_or(home);

@@ -1,7 +1,7 @@
 //! The picture of the model: the pointer, fingers and keys that move it, and the labels drawn over it.
 
 use super::bits::{Kit, More};
-use super::{busy, compare, corner, dock, drop_here, hint, rail, toast};
+use super::{busy, compare, corner, dock, hint, rail, toast};
 use crate::gfx::SLOT;
 use crate::state::{Readout, State};
 use crate::theme::*;
@@ -180,7 +180,7 @@ pub fn picture(s: &State, k: &Kit) -> El {
     let sorry = s.no_gpu.as_ref().map(|why| {
         col().pin(Some(0.), Some(0.), Some(0.), Some(0.)).center().padding(24.).fill(k.t.bg).child(text(why.clone()).font(font(14.)).color(k.t.soft).wrap().max_w(360.))
     });
-    main.children(hint(s, k)).children(readout(s, k)).children(sorry).children(busy(s, k)).children(toast(s, k)).children(drop_here(s, k))
+    main.children(hint(s, k)).children(readout(s, k)).children(sorry).children(busy(s, k)).children(toast(s, k))
 }
 
 // ---- Labels ----

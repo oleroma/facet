@@ -18,6 +18,7 @@ import org.eclipse.jgit.lib.ObjectInserter
 import org.eclipse.jgit.lib.ObjectReader
 import org.eclipse.jgit.lib.Repository
 import org.eclipse.jgit.revwalk.RevCommit
+import org.eclipse.jgit.revwalk.RevSort
 import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.treewalk.EmptyTreeIterator
@@ -38,11 +39,19 @@ data class RepoInfo(val root: String, val rel: String, val branch: String, val t
 
 data class History(val repo: RepoInfo, val revisions: List<Revision>, val dirty: Boolean, val truncated: Boolean)
 
-/** The models of a repository, as paths from [root]. */
-data class RepoModels(val root: String, val paths: Set<String>)
+/** The models of a repository, as paths from [root], and what is checked out. [commit] is empty before the first one. */
+data class RepoModels(val root: String, val paths: Set<String>, val branch: String, val commit: String, val web: String?)
 
-/** How a model differs from the last commit. Rust knows it by [id] (crates/app/src/android.rs). */
-enum class Change(val id: String) { NEW("new"), CHANGED("changed") }
+/** A branch and the commit it is at. */
+data class Branch(val name: String, val at: String)
+
+data class Commit(val hash: String, val author: String, val date: String, val subject: String, val refs: List<String>)
+
+/** The branches and commits to choose from, newest first. */
+data class Places(val branches: List<Branch>, val commits: List<Commit>)
+
+/** How a model differs from the last commit, or the disk from a chosen one. Rust knows it by [id] (crates/app/src/android.rs). */
+enum class Change(val id: String) { NEW("new"), CHANGED("changed"), GONE("gone") }
 
 /** The models that differ from the last commit, by their path from [root]. */
 data class RepoChanges(val root: String, val files: Map<String, Change>)
@@ -72,18 +81,76 @@ class GitHistory(private val lfs: LfsStore) {
     fun history(file: File, limit: Int = HISTORY_LIMIT): History? {
         val repo = find(file) ?: return null
         val rel = file.canonicalFile.relativeTo(repo.workTree.canonicalFile).invariantSeparatorsPath
-        val revisions = repo.newObjectReader().use { reader -> revisions(repo, reader, rel, limit) }
+        val revisions = repo.newObjectReader().use { reader -> revisions(repo, reader, repo.resolve(Constants.HEAD), rel, limit) }
         val state = state(repo, file, rel)
-        val branch = repo.fullBranch?.takeIf { it.startsWith(Constants.R_HEADS) }?.let(Repository::shortenRefName) ?: "detached"
         return History(
-            RepoInfo(repo.workTree.path, rel, branch, state != State.UNTRACKED, repo.webAddress()),
+            RepoInfo(repo.workTree.path, rel, branchOf(repo), state != State.UNTRACKED, repo.webAddress()),
             revisions.filter { it.status != "D" }, state == State.CHANGED, revisions.size >= limit,
         )
     }
 
+    private fun branchOf(repo: Repository) =
+        repo.fullBranch?.takeIf { it.startsWith(Constants.R_HEADS) }?.let(Repository::shortenRefName) ?: "detached"
+
+    /** The versions of the file at [path] up to a commit. */
+    fun historyAt(root: String, commit: String, path: String, limit: Int = HISTORY_LIMIT): History {
+        val repo = repository(root)
+        val revisions = repo.newObjectReader().use { reader -> revisions(repo, reader, objectId(commit), path, limit) }
+        return History(RepoInfo(root, path, "", true, repo.webAddress()), revisions.filter { it.status != "D" }, false, revisions.size >= limit)
+    }
+
+    /** The branches and the latest commits of all of them. */
+    fun places(root: String): Places {
+        val repo = repository(root)
+        val names = refNames(repo)
+        return RevWalk(repo).use { walk ->
+            val branches = listOf(Constants.R_HEADS, Constants.R_REMOTES).flatMap { repo.refDatabase.getRefsByPrefix(it) }
+                .filter { !it.isSymbolic && it.objectId != null }
+                .map { Repository.shortenRefName(it.name) to walk.parseCommit(it.objectId) }.sortedByDescending { it.second.commitTime }
+            walk.sort(RevSort.COMMIT_TIME_DESC)
+            (branches.map { it.second } + listOfNotNull(repo.resolve(Constants.HEAD)?.let(walk::parseCommit))).forEach(walk::markStart)
+            val commits = walk.asSequence().take(COMMITS_LIMIT).map { commit ->
+                val author = commit.authorIdent
+                Commit(commit.name, author.name, isoDate(author.whenAsInstant, author.zoneId), commit.shortMessage, names[commit.id].orEmpty())
+            }.toList()
+            Places(branches.map { Branch(it.first, it.second.name) }, commits)
+        }
+    }
+
+    /** The paths of the models in a commit, and their content. */
+    private fun modelsIn(repo: Repository, commit: String): Map<String, ObjectId> = TreeWalk(repo).use { walk ->
+        walk.addTree(RevWalk(repo).use { it.parseCommit(objectId(commit)).tree })
+        walk.isRecursive = true
+        generateSequence { if (walk.next()) walk else null }
+            .filter { it.getFileMode(0).objectType == Constants.OBJ_BLOB && it.getFileMode(0) != FileMode.SYMLINK && isModel(it.nameString) }
+            .map { it.pathString to it.getObjectId(0) }.toMap()
+    }
+
+    fun modelsAt(root: String, commit: String): Set<String> = modelsIn(repository(root), commit).keys
+
+    /** The models of a commit that the files on disk differ from. */
+    fun changesSince(root: String, commit: String): Map<String, Change> {
+        val repo = repository(root)
+        val index = repo.readDirCache()
+        return modelsIn(repo, commit).mapNotNull { (path, stored) ->
+            val file = File(repo.workTree, path)
+            // The size and time in the index tell for most files, without reading them.
+            val entry = index.getEntry(path)?.takeIf { it.length.toLong() == file.length() && it.lastModifiedInstant.toEpochMilli() == file.lastModified() }
+            val same = {
+                if (entry != null) entry.objectId == stored
+                else unchanged.getOrPut(Compared(file, file.lastModified(), file.length(), stored)) { isUnchanged(repo, file, stored) }
+            }
+            when {
+                !file.isFile -> path to Change.GONE
+                same() -> null
+                else -> path to Change.CHANGED
+            }
+        }.toMap()
+    }
+
     /**
      * Every model in the repository around [file], or null when there is none. Models that git ignores
-     * are left out, except [file] itself and those in the ignored folders that a model was opened from.
+     * are left out, except [file] itself, if it is a model, and those in the ignored folders that a model was opened from.
      */
     fun models(file: File): RepoModels? {
         val repo = find(file) ?: return null
@@ -94,7 +161,8 @@ class GitHistory(private val lfs: LfsStore) {
             addIndexAndDisk(repo, walk)
             generateSequence { if (walk.next()) walk else null }.mapNotNull { modelAt(it, folders) }.toSet()
         }
-        return RepoModels(repo.workTree.path, paths + own)
+        val head = repo.resolve(Constants.HEAD)?.name.orEmpty()
+        return RepoModels(repo.workTree.path, if (isModel(own)) paths + own else paths, branchOf(repo), head, repo.webAddress())
     }
 
     private fun addIndexAndDisk(repo: Repository, walk: TreeWalk) {
@@ -213,11 +281,11 @@ class GitHistory(private val lfs: LfsStore) {
 
     // ---- Commits ----
 
-    /** Every commit that changed the file, newest first, following renames. */
-    private fun revisions(repo: Repository, reader: ObjectReader, path: String, limit: Int): List<Revision> {
+    /** Every commit up to [start] that changed the file, newest first, following renames. */
+    private fun revisions(repo: Repository, reader: ObjectReader, start: ObjectId?, path: String, limit: Int): List<Revision> {
         val names = refNames(repo)
         val found = mutableListOf<Revision>()
-        var from: ObjectId = repo.resolve(Constants.HEAD) ?: return found
+        var from: ObjectId = start ?: return found
         var rel = path
         while (found.size < limit) {
             found += commits(repo, reader, from, rel, limit - found.size, names)
@@ -363,6 +431,7 @@ class GitHistory(private val lfs: LfsStore) {
         private const val DISK = 1
         private const val HEAD = 2
         private const val HISTORY_LIMIT = 300
+        private const val COMMITS_LIMIT = 2000
         private const val LOOSEST_RENAME = 30
         private const val MOSTLY_THE_SAME = 60
         private const val IDENTICAL = 100

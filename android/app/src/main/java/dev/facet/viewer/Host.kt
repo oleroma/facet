@@ -46,7 +46,12 @@ object Host {
         val none = { reason: String -> JSONObject().put("none", reason).toString() }
         if (!storage.canReadAll()) return none("no-access")
         if (storage.isCopy(file)) return none("copy")
-        val history = git.history(file) ?: return none("no-repo")
+        return describe(git.history(file) ?: return none("no-repo"))
+    }
+
+    @JvmStatic fun historyAt(root: String, commit: String, path: String): String = describe(git.historyAt(root, commit, path))
+
+    private fun describe(history: History): String {
         val repo = history.repo
         return JSONObject()
             .put("root", repo.root).put("rel", repo.rel).put("branch", repo.branch).put("tracked", repo.tracked).put("web", repo.web)
@@ -61,7 +66,8 @@ object Host {
     @JvmStatic
     fun models(path: String): String? {
         val models = inRepository(path)?.let(git::models) ?: return null
-        return JSONObject().put("root", models.root).put("paths", JSONArray(models.paths)).toString()
+        return JSONObject().put("root", models.root).put("paths", JSONArray(models.paths))
+            .put("branch", models.branch).put("commit", models.commit).put("web", models.web).toString()
     }
 
     @JvmStatic
@@ -69,6 +75,20 @@ object Host {
         val changes = inRepository(path)?.let(git::changes) ?: return null
         return JSONObject().put("root", changes.root).put("files", JSONObject(changes.files.mapValues { it.value.id })).toString()
     }
+
+    @JvmStatic
+    fun places(root: String): String {
+        val places = git.places(root)
+        val commit = { c: Commit ->
+            JSONObject().put("hash", c.hash).put("author", c.author).put("date", c.date).put("subject", c.subject).put("refs", JSONArray(c.refs))
+        }
+        return JSONObject()
+            .put("branches", JSONArray(places.branches.map { JSONObject().put("name", it.name).put("at", it.at) }))
+            .put("commits", JSONArray(places.commits.map(commit))).toString()
+    }
+
+    @JvmStatic fun modelsAt(root: String, commit: String): String = JSONArray(git.modelsAt(root, commit)).toString()
+    @JvmStatic fun changesSince(root: String, commit: String): String = JSONObject(git.changesSince(root, commit).mapValues { it.value.id }).toString()
 
     @JvmStatic fun rootOf(path: String): String? = inRepository(path)?.let(git::rootOf)
 

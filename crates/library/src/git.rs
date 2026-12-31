@@ -3,7 +3,7 @@
 
 use crate::tree::{beside, related};
 use crate::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -14,9 +14,12 @@ use std::time::{Duration, Instant};
 /// Opening a model must never run programs that a repository's settings name.
 const SAFE: [&str; 5] = ["-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "--no-pager"];
 const MOST_REVISIONS: usize = 300;
+/// How many commits there are to choose from.
+const MOST_COMMITS: &str = "-n2000";
 /// Bigger files are no LFS pointers.
 const POINTER_MAX: u64 = 1024;
 const LFS: &[u8] = b"version https://git-lfs.github.com/spec/";
+const BAD_COMMIT: &str = "Bad commit";
 const NOT_HERE: &str = "This version is not on this computer";
 /// A file that changed its name as well as its content must be this much alike, in percent.
 const ALIKE: u32 = 60;
@@ -96,6 +99,8 @@ struct Around {
     /// The folder's own path in it, ending in a slash.
     prefix: String,
     branch: String,
+    /// The commit that is checked out, or nothing before the first one.
+    commit: String,
 }
 
 fn look_around(dir: &Path) -> Result<Around, NoRepo> {
@@ -108,9 +113,10 @@ fn look_around(dir: &Path) -> Result<Around, NoRepo> {
     let (root, prefix, git_dir) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or(""));
     let head = std::fs::read_to_string(Path::new(git_dir).join("HEAD")).map_err(|_| NoRepo::NotInOne)?;
     let branch = head.trim().strip_prefix("ref: refs/heads/").unwrap_or("detached").into();
+    let commit = text(dir, &["rev-parse", "--verify", "-q", "HEAD"], None).unwrap_or_default().trim().into();
     // Git writes forward slashes on Windows too.
     let root = if cfg!(windows) { root.replace('/', "\\") } else { root.into() };
-    Ok(Around { root: root.into(), prefix: prefix.into(), branch })
+    Ok(Around { root: root.into(), prefix: prefix.into(), branch, commit })
 }
 
 const RAW: [&str; 5] = ["--raw", "--no-abbrev", "-z", "--no-ext-diff", "--no-textconv"];
@@ -124,6 +130,11 @@ fn commits(cwd: &Path, rev: &str, rel: &str, limit: usize) -> Result<Vec<Revisio
     Ok(text(cwd, &args, None)?.split('\x1e').skip(1).filter_map(revision).collect())
 }
 
+/// The names in what git writes for "%D".
+fn ref_names(refs: &str) -> Vec<String> {
+    refs.split(", ").map(|s| s.trim_start_matches("HEAD -> ")).filter(|s| !s.is_empty() && *s != "HEAD").map(str::to_string).collect()
+}
+
 fn revision(record: &str) -> Option<Revision> {
     let [hash, author, date, refs, subject, body, raw] = record.split('\x1f').collect::<Vec<_>>()[..] else { return None };
     // Separated by zeros: ":<mode> <mode> <old> <new> <status>", path
@@ -135,7 +146,7 @@ fn revision(record: &str) -> Option<Revision> {
         date: date.into(),
         subject: subject.into(),
         body: body.trim().into(),
-        refs: refs.split(", ").map(|s| s.trim_start_matches("HEAD -> ")).filter(|s| !s.is_empty() && *s != "HEAD").map(str::to_string).collect(),
+        refs: ref_names(refs),
         blob: blob.into(),
         status: match status.as_bytes().first()? {
             b'A' => Status::Added,
@@ -408,6 +419,27 @@ impl GitProgram {
     }
 }
 
+/// Every commit up to `from` that changed a file, newest first, following renames; and whether there are more.
+fn versions(cwd: &Path, from: &str, rel: &str) -> (Vec<Revision>, bool) {
+    let mut list: Vec<Revision> = Vec::new();
+    let (mut rev, mut path) = (from.to_string(), rel.to_string());
+    while list.len() < MOST_REVISIONS {
+        // It fails in a repository with no commits yet.
+        let Ok(part) = commits(cwd, &rev, &path, MOST_REVISIONS - list.len()) else { break };
+        list.extend(part);
+        let Some(first) = list.last_mut().filter(|r| r.status == Status::Added) else { break };
+        let Ok(Some(before)) = renamed_from(cwd, first) else { break };
+        first.status = Status::Renamed;
+        first.from = Some(before.clone());
+        rev = format!("{}^", first.hash);
+        path = before;
+    }
+    let truncated = list.len() >= MOST_REVISIONS;
+    list.retain(|r| r.blob.bytes().any(|c| c != b'0'));
+    sizes(cwd, &mut list);
+    (list, truncated)
+}
+
 /// Patterns for git that find the models.
 fn only_models() -> Vec<String> {
     FORMATS.iter().map(|e| format!(":(icase)*.{e}")).collect()
@@ -417,7 +449,6 @@ fn with_models(args: &[&str]) -> Vec<String> {
 }
 
 impl Git for GitProgram {
-    /// Every commit that changed the file, newest first, following renames.
     fn history(&self, file: &str) -> History {
         let (repo, rel) = match self.around(file) {
             Ok(r) => r,
@@ -426,23 +457,8 @@ impl Git for GitProgram {
         let cwd = repo.root.as_path();
         let (web, state, (revisions, truncated)) = std::thread::scope(|s| {
             let (web, state) = (s.spawn(|| web_page(cwd)), s.spawn(|| status(cwd, &rel).unwrap_or_default()));
-            let mut list: Vec<Revision> = Vec::new();
-            let (mut rev, mut path) = ("HEAD".to_string(), rel.clone());
-            while list.len() < MOST_REVISIONS {
-                // It fails in a repository with no commits yet.
-                let Ok(part) = commits(cwd, &rev, &path, MOST_REVISIONS - list.len()) else { break };
-                list.extend(part);
-                let Some(first) = list.last_mut().filter(|r| r.status == Status::Added) else { break };
-                let Ok(Some(from)) = renamed_from(cwd, first) else { break };
-                first.status = Status::Renamed;
-                first.from = Some(from.clone());
-                rev = format!("{}^", first.hash);
-                path = from;
-            }
-            let truncated = list.len() >= MOST_REVISIONS;
-            list.retain(|r| r.blob.bytes().any(|c| c != b'0'));
-            sizes(cwd, &mut list);
-            (web.join().unwrap_or_default(), state.join().unwrap_or_default(), (list, truncated))
+            let list = versions(cwd, "HEAD", &rel);
+            (web.join().unwrap_or_default(), state.join().unwrap_or_default(), list)
         });
         let tracked = !state.starts_with("??") && !state.starts_with("!!");
         let root = repo.root.to_string_lossy().into_owned();
@@ -469,8 +485,11 @@ impl Git for GitProgram {
             let more = text(&repo.root.join(f), &with_models(&["ls-files", "-z", "--full-name", "--others"]), None).unwrap_or_default();
             paths.extend(fields(&more).map(String::from));
         }
-        paths.insert(rel);
-        Ok(Some(RepoModels { root: repo.root.to_string_lossy().into_owned(), paths: paths.into_iter().collect(), cut: false }))
+        if is_model(&rel) {
+            paths.insert(rel);
+        }
+        let head = Head { branch: repo.branch, commit: repo.commit, web: web_page(&repo.root) };
+        Ok(Some(RepoModels { root: repo.root.to_string_lossy().into_owned(), paths: paths.into_iter().collect(), cut: false, head: Some(head) }))
     }
 
     fn changes(&self, file: &str) -> Res<Option<RepoChanges>> {
@@ -491,6 +510,62 @@ impl Git for GitProgram {
         Ok(Some(changes))
     }
 
+    fn places(&self, root: &str) -> Res<Places> {
+        let cwd = Path::new(root);
+        let names = ["for-each-ref", "--sort=-committerdate", "--format=%(symref)%1f%(refname:short)%1f%(objectname)", "refs/heads", "refs/remotes"];
+        let branch = |l: &str| {
+            let [link, name, at] = l.split('\x1f').collect::<Vec<_>>()[..] else { return None };
+            // "origin/HEAD" only repeats another one.
+            link.is_empty().then(|| Branch { name: name.into(), at: at.into() })
+        };
+        let branches = text(cwd, &names, None)?.lines().filter_map(branch).collect();
+        // It fails in a repository with no commits yet.
+        let log = ["log", MOST_COMMITS, "--format=%H%x1f%an%x1f%aI%x1f%D%x1f%s", "HEAD", "--branches", "--remotes", "--"];
+        let commit = |l: &str| {
+            let [hash, author, date, refs, subject] = l.splitn(5, '\x1f').collect::<Vec<_>>()[..] else { return None };
+            Some(Commit { hash: hash.into(), author: author.into(), date: date.into(), subject: subject.into(), refs: ref_names(refs) })
+        };
+        let commits = text(cwd, &log, None).unwrap_or_default().lines().filter_map(commit).collect();
+        Ok(Places { branches, commits })
+    }
+
+    fn models_at(&self, root: &str, commit: &str) -> Res<Vec<String>> {
+        if !is_hash(commit) {
+            return Err(BAD_COMMIT.into());
+        }
+        // Separated by zeros: "<mode> <type> <hash>", a tab, path
+        let out = text(Path::new(root), &["ls-tree", "-r", "-z", "--full-tree", commit], None)?;
+        Ok(fields(&out).filter_map(|e| e.split_once('\t')).filter(|(what, p)| what.starts_with("100") && is_model(p)).map(|e| e.1.into()).collect())
+    }
+
+    fn changes_since(&self, root: &str, commit: &str) -> Res<BTreeMap<String, Fresh>> {
+        let (cwd, then) = (Path::new(root), self.models_at(root, commit)?);
+        let names: Vec<&str> = then.iter().map(String::as_str).collect();
+        let safe = if names.is_empty() { None } else { no_filters(cwd, &names)? };
+        let Some(mut args) = safe else { return Ok(BTreeMap::new()) };
+        args.extend(with_models(&["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", commit]));
+        let out = text(cwd, &args, None)?;
+        // Separated by zeros: letter, path
+        let all: Vec<&str> = fields(&out).collect();
+        let fresh = |what: &str| match what {
+            "D" => Some(Fresh::Gone),
+            // The commit does not have it.
+            "A" => None,
+            _ => Some(Fresh::Changed),
+        };
+        Ok(all.chunks_exact(2).filter_map(|c| Some((c[1].to_string(), fresh(c[0])?))).collect())
+    }
+
+    fn history_at(&self, root: &str, commit: &str, path: &str) -> History {
+        if !is_hash(commit) {
+            return History::none(NoRepo::Failed(BAD_COMMIT.into()));
+        }
+        let cwd = Path::new(root);
+        let (revisions, truncated) = versions(cwd, commit, path);
+        let repo = Repo { root: root.into(), rel: path.into(), branch: github::ref_name(commit), tracked: true, web: web_page(cwd) };
+        History { repo: Ok(repo), revisions, dirty: false, truncated }
+    }
+
     fn blob(&self, root: &str, sha: &str, local: bool) -> Res<Vec<u8>> {
         if !is_hash(sha) {
             return Err("Bad object name".into());
@@ -501,7 +576,7 @@ impl Git for GitProgram {
 
     fn sibling(&self, root: &str, rev: &str, model: &str, rel: &str) -> Res<Vec<u8>> {
         if !is_hash(rev) {
-            return Err("Bad revision".into());
+            return Err(BAD_COMMIT.into());
         }
         let at = format!("{rev}:{}", beside(model, rel)?);
         let sha = text(Path::new(root), &["rev-parse", "--verify", "--end-of-options", &at], None)?;

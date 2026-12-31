@@ -32,6 +32,8 @@ pub struct Look {
     pub shade: Shade,
     #[serde(skip)]
     pub mode: Mode,
+    /// Lines along the sharp edges. Was saved as `edges`, and on, before it became off by default.
+    #[serde(rename = "outline")]
     pub edges: bool,
     pub edge_width: f32,
     #[serde(skip)]
@@ -115,7 +117,7 @@ impl Default for Look {
         Look {
             shade: Shade::Studio,
             mode: Mode::Changes,
-            edges: true,
+            edges: false,
             edge_width: 1.1,
             wire: false,
             smooth: false,

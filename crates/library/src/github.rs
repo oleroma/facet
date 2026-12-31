@@ -63,9 +63,12 @@ static NAMES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 pub fn name_ref(at: &str, name: &str) {
     NAMES.lock().unwrap().insert(at.into(), name.into());
 }
+/// Is it the full name of a commit, not that of a branch?
+pub fn is_commit(at: &str) -> bool {
+    at.len() == 40 && at.bytes().all(|c| c.is_ascii_hexdigit())
+}
 pub fn ref_name(at: &str) -> String {
-    let is_commit = at.len() == 40 && at.bytes().all(|c| c.is_ascii_hexdigit());
-    NAMES.lock().unwrap().get(at).cloned().unwrap_or_else(|| if is_commit { at[..7].into() } else { at.into() })
+    NAMES.lock().unwrap().get(at).cloned().unwrap_or_else(|| if is_commit(at) { at[..7].into() } else { at.into() })
 }
 
 // ---- Requests ----
@@ -417,7 +420,7 @@ impl GitHub {
         let t = self.json(&format!("/repos/{repo}/git/trees/{}?recursive=1", escape(&at)))?;
         let mut paths: Vec<String> = list(&t["tree"]).iter().filter(|e| e["type"] == "blob").map(|e| string(&e["path"])).filter(|p| is_model(p)).collect();
         paths.sort_by(|a, b| by_name(a, b));
-        let m = RepoModels { root: root.clone(), paths, cut: t["truncated"].as_bool() == Some(true) };
+        let m = RepoModels { root: root.clone(), paths, cut: t["truncated"].as_bool() == Some(true), head: None };
         *listed = Some((root, m.clone()));
         Ok(m)
     }
@@ -485,8 +488,19 @@ impl GitHub {
     pub fn repository(&self, name: &str) -> Got<RepoItem> {
         Ok(repo_item(&self.json(&format!("/repos/{name}"))?))
     }
-    pub fn branches(&self, repo: &str) -> Got<Vec<String>> {
+    fn branches(&self, repo: &str) -> Got<Vec<String>> {
         Ok(list(&self.json(&format!("/repos/{repo}/branches?per_page={PAGE}"))?).iter().map(|b| string(&b["name"])).collect())
+    }
+    /// The branches, and the latest commits of the main one.
+    pub(crate) fn places(&self, repo: &str) -> Got<Places> {
+        let branches = self.branches(repo)?.into_iter().map(|name| Branch { at: name.clone(), name }).collect();
+        let commit = |c: &Value| {
+            let (message, author) = (c["commit"]["message"].as_str().unwrap_or(""), &c["commit"]["author"]);
+            let subject = message.lines().next().unwrap_or("").into();
+            crate::Commit { hash: string(&c["sha"]), author: string(&author["name"]), date: string(&author["date"]), subject, refs: vec![] }
+        };
+        let commits = list(&self.json(&format!("/repos/{repo}/commits?per_page={PAGE}"))?).iter().map(commit).collect();
+        Ok(Places { branches, commits })
     }
     pub fn pulls(&self, repo: &str) -> Got<Vec<Pull>> {
         Ok(list(&self.json(&format!("/repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=50"))?).iter().map(pull_item).collect())

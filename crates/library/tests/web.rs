@@ -225,7 +225,7 @@ fn lists_the_models_of_a_repository_once_for_all_its_models() {
     let at = |p: &str| address_of(&Place { repo: "ann/trees".into(), at: "feature/x".into(), path: p.into() });
     assert!(g.models(&at("a.stl")).is_err());
     let list = g.models(&at("a.stl")).unwrap();
-    assert_eq!(list, RepoModels { root: "github://ann/trees/feature%2Fx".into(), paths: vec!["a.stl".into(), "hw/b.stl".into()], cut: false });
+    assert_eq!(list, RepoModels { root: "github://ann/trees/feature%2Fx".into(), paths: vec!["a.stl".into(), "hw/b.stl".into()], cut: false, head: None });
     assert_eq!(g.models(&at("hw/b.stl")).unwrap(), list);
     assert_eq!(asked.lock().unwrap().len(), 2);
 }
@@ -427,7 +427,7 @@ fn keeps_pictures_under_plain_names_only() {
     let dir = tempfile::tempdir().unwrap();
     let c = cache::Cache::new(dir.path().into());
     c.put("t7-abcdef", b"x").unwrap();
-    assert!(c.get("t7-abcdef") == Some(b"x".to_vec()) && c.has("t7-abcdef") && !c.has("t7-abcdeg"));
+    assert!(c.get("t7-abcdef") == Some(b"x".to_vec()) && c.get("t7-abcdeg").is_none());
     assert!(c.put("../../evil-file", b"x").is_err());
 }
 

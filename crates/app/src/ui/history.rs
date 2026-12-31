@@ -1,37 +1,41 @@
-//! The panel on the right: the versions of the open model, and the places that changed between two of them.
+//! The panel on the right: the versions of the main file or other models, to compare it with, and the places that changed.
 
 use super::bits::{Kit, More, NOTHING, browse};
 use super::stage::{badge, change_name};
+use crate::column::Hand;
 use crate::icons;
-use crate::state::{HistoryTab, Side, State};
+use crate::state::{RightTab, Side, State};
 use crate::theme::*;
-use crate::thumbs::{Kind, Thumb, places};
+use crate::thumbs::{Kind, Previews, Thumb, places};
 use crate::words::{ago, bytes, int, num};
 use facet_engine::diff::{Change, Region};
-use facet_library::{NoRepo, Revision, archive::in_zip};
+use facet_library::commit::{in_commit, place_of};
+use facet_library::{NoRepo, Revision, archive::in_zip, github::ref_name};
 use rune::{Align, Color, El, Icon, SurfaceFit, Tx, col, el, icon, row, text};
 
 pub fn panel(s: &State, k: &Kit) -> El {
     let n = s.revisions.len();
     let cmp = s.comparing();
     let count = (n > 0).then(|| format!("{n}{}", if s.truncated { "+" } else { "" }));
-    let changes = s.history_tab == HistoryTab::Changes && cmp;
-    let off = s.model.is_none();
+    let tab = if cmp || s.right_tab != RightTab::Changes { s.right_tab } else { RightTab::History };
+    let changes = tab == RightTab::Changes;
     let tabs = k
         .head()
-        .child(k.tab("History", count, !changes, false).on_press(|s: &mut State| s.history_tab = HistoryTab::Versions))
-        .child(k.tab("Changes", cmp.then(|| s.regions().len().to_string()), changes, !cmp).on_press(|s: &mut State| s.history_tab = HistoryTab::Changes))
-        .child(rune::el().grow(1.))
-        .child(
-            k.ghosty(Some(&icons::FOLDER_OPEN), "Compare with", false)
-                .help("Compare with a file on disk")
-                .disabled(off)
-                .opacity(if off { 0.4 } else { 1. })
-                .on_press(|s: &mut State, tx: &mut Tx| crate::platform::pick(s, tx, |s, path, _| s.compare_with(&path))),
-        );
+        .child(k.tab("History", count, tab == RightTab::History, false).on_press(|s: &mut State| s.right_tab = RightTab::History))
+        .child(k.tab("Files", None, tab == RightTab::Files, false).help("Compare with another file").on_press(State::show_files))
+        .child(k.tab("Changes", cmp.then(|| s.regions().len().to_string()), changes, !cmp).on_press(|s: &mut State| s.right_tab = RightTab::Changes));
+    let whole = col().key("history").fill(k.t.panel).clip().child(tabs).child(k.rule());
+    if tab == RightTab::Files {
+        return whole.child(super::tree::column(s, k, Hand::Right));
+    }
     let inside = if changes { regions(s, k) } else { versions(s, k) };
     let list = col().key(if changes { "changes" } else { "versions" }).w_full().grow(1.).min_h(0.).scroll(Default::default()).child(col().w_full().padding(10.).children(inside));
-    col().key("history").fill(k.t.panel).clip().child(tabs).child(k.rule()).child(list)
+    const SHOWN: [(Previews, &str); 3] = [(Previews::Plain, "Plain"), (Previews::Changed, "Changed"), (Previews::Compare, "Compare")];
+    let kinds = (!changes && n > 0).then(|| {
+        let pick = k.seg(&SHOWN, |p| p == s.prefs.previews, State::set_previews);
+        el().w_full().px(10.).pt(8.).child(pick).help("What the pictures show: the model alone, what each commit changed, or how the current file differs")
+    });
+    whole.children(kinds).child(list)
 }
 
 // ---- Changes ----
@@ -129,7 +133,7 @@ fn sorry(k: &Kit, i: &'static Icon, words: impl Into<String>) -> El {
 fn missing(s: &State, k: &Kit, why: &NoRepo) -> El {
     let say = |words: &str| sorry(k, &icons::HISTORY, words);
     match why {
-        NoRepo::NotInOne => say("This file is not in a git repository, so it has no history to show. You can still compare it with another file."),
+        NoRepo::NotInOne => say("This file is not in a git repository, so it has no history to show. You can still compare it with another file, under Files."),
         NoRepo::NoGit => say("Git is not installed, or is not on your PATH. Install Git for Windows to see this file's history."),
         NoRepo::NoAccess => {
             say("Android has not let Facet read the folders around this model. Allow it to see the model's git history, its textures and the other models beside it.")
@@ -140,9 +144,9 @@ fn missing(s: &State, k: &Kit, why: &NoRepo) -> El {
         }
         NoRepo::Unsafe(root) => say("Git does not trust this folder because another user owns it. Run this command, then reopen the file:")
             .child(text(format!("git config --global --add safe.directory \"{root}\"")).font(mono(12.)).color(k.t.ink).wrap_anywhere().selectable(true)),
-        NoRepo::Zip => say("A model in a zip has no history of its own. Use Compare with to see it beside another file."),
+        NoRepo::Zip => say("A model in a zip has no history of its own. You can still compare it with another file, under Files."),
         NoRepo::SignedOut => {
-            let repo = s.slug().unwrap_or_default();
+            let repo = s.left.slug().unwrap_or_default();
             say("GitHub shows the history of a file only after a sign-in.").child(k.line(None, "Add a token").on_press(move |s: &mut State, tx: &mut Tx| s.ask_token(&repo, tx)))
         }
         NoRepo::Failed(e) => say(e),
@@ -154,7 +158,12 @@ fn work(s: &State, k: &Kit) -> Option<El> {
     let t = &k.t;
     let m = s.model.as_ref()?;
     let on = s.old_side().is_none();
-    let (name, more) = if s.dirty { ("Current file", ", with uncommitted changes") } else { ("Current file, committed", "") };
+    let old = s.file.as_ref().filter(|f| in_commit(f)).map(|f| format!("The file at {}", ref_name(&place_of(f).commit)));
+    let (name, more) = match old {
+        Some(name) => (name, ""),
+        None if s.dirty => ("Current file".into(), ", with uncommitted changes"),
+        None => ("Current file, committed".into(), ""),
+    };
     let dot = el().size(9., 9.).radius(4.5).border(2., t.add).fill(if on { t.add } else { NOTHING });
     let e = row()
         .key("work")
@@ -177,8 +186,7 @@ fn card(s: &State, k: &Kit, r: &Revision, i: usize) -> El {
     let t = &k.t;
     let is = |side: Option<&Side>| matches!(side, Some(Side::Commit(h)) if *h == r.hash);
     let (old, new) = (is(s.old_side()), is(Some(s.new_side())));
-    let before = s.revisions.get(i + 1).map(|p| p.hash.clone());
-    let own = new && matches!((s.old_side(), &before), (Some(Side::Commit(h)), Some(b)) if h == b);
+    let sides = s.current_sides(i);
     let edge = match () {
         _ if old => t.del,
         _ if new => t.add,
@@ -205,23 +213,23 @@ fn card(s: &State, k: &Kit, r: &Revision, i: usize) -> El {
         .child(k.soft(format!("{}, {}", r.author, ago(&r.date))).truncate().w_full().help(r.date.clone()))
         .child(meta);
 
-    let hash = r.hash.clone();
-    let main = col().w_full().label("Overlay this version on the current file").child(picture(k, thumb, old, new)).child(message).on_press(move |s: &mut State| {
-        let on = matches!(s.old_side(), Some(Side::Commit(h)) if *h == hash) && *s.new_side() == Side::Work;
-        if on { s.stop_compare() } else { s.compare(Side::Commit(hash.clone()), Side::Work, false, false) }
-    });
+    let main = col()
+        .w_full()
+        .label("Overlay this version on the current file")
+        .child(picture(k, thumb, old, new))
+        .child(message)
+        .on_press(move |s: &mut State| s.toggle_compare(sides.clone()));
     let web = s.repo.as_ref().and_then(|x| x.as_ref().ok()).and_then(|x| x.web.clone());
     let h = k.pick(30., 40.);
-    let what = before.map(|before| {
-        let hash = r.hash.clone();
+    let what = s.commit_sides(i).map(|sides| {
+        let own = s.compares(&sides);
         let words = match (own, small) {
             (true, _) => "Showing this commit",
             (false, true) => "What changed",
             (false, false) => "What this commit changed",
         };
         let e = row().grow(1.).h(h).center().fill(if own { t.raise } else { NOTHING }).hover_fill(t.raise).hover_group();
-        e.child(text(words).font(SMALL).color(if own { t.ink } else { t.soft }).group_color(t.ink))
-            .on_press(move |s: &mut State| if own { s.stop_compare() } else { s.compare(Side::Commit(before.clone()), Side::Commit(hash.clone()), false, false) })
+        e.child(text(words).font(SMALL).color(if own { t.ink } else { t.soft }).group_color(t.ink)).on_press(move |s: &mut State| s.toggle_compare(sides.clone()))
     });
     let link = web.map(|w| {
         let url = format!("{w}/commit/{}", r.hash);
@@ -232,7 +240,7 @@ fn card(s: &State, k: &Kit, r: &Revision, i: usize) -> El {
         col().w_full().child(k.rule()).child(row().w_full().items_center().child(what).children(link))
     });
     let e = col()
-        .key(format!("card-{}", r.hash))
+        .key(format!("card-{}-{}", r.hash, s.thumbs.round()))
         .w_full()
         .clip_rounded(11.)
         .radius(11.)
@@ -264,12 +272,12 @@ fn picture(k: &Kit, thumb: Option<&Thumb>, old: bool, new: bool) -> El {
     }
 }
 
-/// What a version changed, in a few numbers.
+/// The difference that the picture shows, in a few numbers.
 fn delta(k: &Kit, thumb: Option<&Thumb>) -> Option<El> {
     let f = thumb?.facts?;
     let count = |n: usize, sign: &str, color| (n > 0).then(|| text(format!("{sign}{}", int(n))).font(bold(12.)).color(color));
     Some(match f.kind {
-        Kind::Failed => return None,
+        Kind::Plain | Kind::Failed => return None,
         Kind::First => k.soft("first version"),
         Kind::Same => k.soft("same geometry"),
         Kind::Topo => k.soft("same shape, new triangles"),

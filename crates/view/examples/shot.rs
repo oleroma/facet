@@ -6,7 +6,7 @@ use facet_engine::load::Files;
 use facet_engine::model::Model;
 use facet_view::gpu::{Kit, Shot, Stage, read_pixels};
 use facet_view::painter::{self, Changed, Painter};
-use facet_view::{Look, Shape, Viewer};
+use facet_view::{Entry, Look, Shape, Viewer};
 use rune::render::Gpu;
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,8 +63,7 @@ fn main() {
 
     let (w, h, pixels) = if get("small").is_some() {
         let mut p = Painter::new(device, kit);
-        let regions = d.as_ref().map(|d| facet_engine::diff::regions(d, tol)).unwrap_or_default();
-        let change = old.zip(d).map(|(old, diff)| Changed { old, diff, place: regions.first(), tol });
+        let change = old.zip(d).map(|(old, diff)| Changed { old, diff, tol });
         (painter::WIDTH, painter::HEIGHT, p.paint(device, queue, &now, change, l.smooth))
     } else {
         let (w, h) = get("size").and_then(|s| s.split_once('x')).map_or((1200, 800), |(w, h)| (w.parse().expect("a width"), h.parse().expect("a height")));
@@ -73,7 +72,7 @@ fn main() {
         v.camera.size = [w as f64 / scale, h as f64 / scale];
         let range = d.as_ref().map_or(1., |d| d.max_dev.max(tol * 2.));
         v.set_look(Look { tol, range, ..l });
-        v.set_model(Some(Shape::Model(now)), false);
+        v.set_model(Some(Shape::Model(now)), Entry::Fresh);
         v.set_diff(old.zip(d));
         v.frame(true);
         let home = v.camera.pose;

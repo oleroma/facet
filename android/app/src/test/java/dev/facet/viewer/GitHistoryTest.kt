@@ -50,6 +50,26 @@ class GitHistoryTest {
     private fun text(content: Content) = content.open().use { it.readBytes().toString(Charsets.UTF_8) }
 
     @Test
+    fun `shows a whole repository at an old commit without checking it out`() {
+        put("a.stl", "one"); put("gone.stl", "gone"); put("same.stl", "same"); commit("first")
+        val first = run("rev-parse", "HEAD").trim()
+        put("a.stl", "two"); File(dir, "gone.stl").delete(); put("later.stl", "later"); commit("second")
+        run("branch", "side", first)
+        put("a.stl", "three")
+        val models = git.models(File(dir, "a.stl"))!!
+        val root = models.root
+        val places = git.places(root)
+        assertEquals(setOf("main", "side"), places.branches.map { it.name }.toSet())
+        assertEquals(listOf("second", "first"), places.commits.map { it.subject }.sortedDescending())
+        assertEquals(listOf("main", places.branches.first { it.name == "main" }.at), listOf(models.branch, models.commit))
+        assertEquals(setOf("a.stl", "gone.stl", "same.stl"), git.modelsAt(root, first))
+        assertEquals(mapOf("a.stl" to Change.CHANGED, "gone.stl" to Change.GONE), git.changesSince(root, first))
+        assertEquals(listOf("first"), git.historyAt(root, first, "a.stl").revisions.map { it.subject })
+        assertEquals("three", File(dir, "a.stl").readText())
+        assertThrows(IOException::class.java) { git.modelsAt(root, "HEAD") }
+    }
+
+    @Test
     fun `follows a file through a rename, in a folder with spaces and accents`() {
         val body = { n: Int -> "v 0 0 0\n".repeat(50) + "v $n 0 0\n" }
         put("parts é/a.obj", body(1)); put("parts é/a.mtl", "old"); commit("one")

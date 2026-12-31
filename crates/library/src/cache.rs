@@ -26,9 +26,6 @@ impl Cache {
     pub fn get(&self, key: &str) -> Option<Vec<u8>> {
         fs::read(self.place(key).ok()?).ok()
     }
-    pub fn has(&self, key: &str) -> bool {
-        self.place(key).is_ok_and(|p| p.is_file())
-    }
     pub fn put(&self, key: &str, data: &[u8]) -> Res<()> {
         let to = self.place(key)?;
         // Written aside first, so that a crash or a second window never leaves half a file.

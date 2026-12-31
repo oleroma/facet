@@ -51,10 +51,9 @@ fn lists_models_in_the_order_they_are_shown_folders_first() {
 }
 #[test]
 fn finds_the_open_model_in_a_zip_by_its_name_then_by_its_folders() {
-    let sure = |paths: &[&str], p: &str| match_in(&l(paths), p).sure;
+    let sure = |paths: &[&str], p: &str| match_in(&l(paths), p);
     assert_eq!(sure(&["stl/Bracket.STL", "stl/lid.stl"], "hw/bracket.stl").as_deref(), Some("stl/Bracket.STL"));
     assert_eq!(sure(&["out/left/a.stl", "out/right/a.stl"], "hw/right/a.stl").as_deref(), Some("out/right/a.stl"));
-    assert_eq!(match_in(&l(&["x/a.stl", "y/a.stl", "b.stl"]), "hw/a.stl"), Match { sure: None, close: l(&["x/a.stl", "y/a.stl"]) });
-    assert_eq!(match_in(&l(&["bracket.obj", "bracket-v1.stl", "lid.stl"]), "bracket-v2.stl"), Match { sure: None, close: l(&["bracket-v1.stl", "bracket.obj"]) });
-    assert_eq!(match_in(&l(&["lid.stl"]), "bracket.stl"), Match { sure: None, close: vec![] });
+    assert_eq!(sure(&["x/a.stl", "y/a.stl", "b.stl"], "hw/a.stl"), None);
+    assert_eq!(sure(&["bracket-v1.stl", "lid.stl"], "bracket-v2.stl"), None);
 }

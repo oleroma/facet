@@ -1,7 +1,7 @@
 //! The repositories to choose from, the window that opens a link, and signing in.
 
 use super::bits::{Kit, NOTHING, browse};
-use super::title::pick_file;
+use crate::column::{Choosing, Hand};
 use crate::github::{Loaded, token_page};
 use crate::icons;
 use crate::platform::PHONE;
@@ -9,7 +9,7 @@ use crate::state::State;
 use crate::theme::*;
 use facet_library::github::{Reach, read_link};
 use facet_library::tree::holds;
-use rune::{Color, El, Icon, Tx, col, icon, row, text};
+use rune::{Color, El, Icon, TextEdit, Tx, col, icon, row, text};
 
 /// A list longer than this can be searched.
 const FEW: usize = 8;
@@ -42,18 +42,22 @@ fn item(k: &Kit, i: &'static Icon, title: &str, about: String) -> El {
 }
 
 /// The repositories of the sign-in and those that were opened before, with what else can be opened.
-pub fn repositories(s: &State, k: &Kit) -> Vec<El> {
+pub fn repositories(s: &State, k: &Kit, hand: Hand) -> Vec<El> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let mine = if let Some(Loaded::Here(l)) = &s.hub.mine { Some(l) } else { None };
     let own = |name: &str| mine.is_some_and(|l| l.iter().any(|x| same(&x.name, name)));
     let shelf = s.prefs.repositories.iter().map(|x| x.name.as_str());
     let others = mine.into_iter().flatten().map(|x| x.name.as_str()).filter(|n| !s.prefs.repositories.iter().any(|x| same(&x.name, n)));
     let names: Vec<&str> = shelf.chain(others).collect();
-    let (here, find) = (s.slug(), s.hub.find.text.trim());
+    let (here, find) = (s.column(hand).slug(), s.column(hand).find_repo.text.trim());
     let signed = s.hub.signed_in.flatten();
     let mut out = vec![];
     if names.len() > FEW {
-        let (frame, field) = k.find("repos", &s.hub.find, "Find a repository", |s| &mut s.hub.find);
+        let (key, of): (_, fn(&mut State) -> &mut TextEdit) = match hand {
+            Hand::Left => ("repos-left", |s| &mut s.left.find_repo),
+            Hand::Right => ("repos-right", |s| &mut s.right.find_repo),
+        };
+        let (frame, field) = k.find(key, &s.column(hand).find_repo, "Find a repository", of);
         out.push(frame.mx(2.).mb(6.).child(field));
     }
     for name in names.iter().filter(|n| holds(n, find)) {
@@ -70,9 +74,9 @@ pub fn repositories(s: &State, k: &Kit) -> Vec<El> {
         };
         let name = name.to_string();
         out.push(e.on_press(move |s: &mut State| {
-            s.hub.browsing = false;
+            s.column_mut(hand).choosing = Choosing::Nothing;
             if !on {
-                s.open_repo(&name, None, None);
+                s.open_repo(hand, &name, None, None);
             }
         }));
     }
@@ -93,11 +97,16 @@ pub fn repositories(s: &State, k: &Kit) -> Vec<El> {
     if s.hub.signed_in == Some(None) {
         out.push(item(k, &icons::KEY_ROUND, "Sign in to GitHub", "To see your own repositories".into()).on_press(|s: &mut State, tx: &mut Tx| s.ask_token("", tx)));
     }
-    out.push(item(k, &icons::LINK, "Open a repository by link", "Any public one".into()).on_press(State::open_link));
-    out.push(item(k, &icons::FOLDER_OPEN, "Open a file or zip", format!("From this {DEVICE}")).on_press(|s: &mut State, tx: &mut Tx| {
-        s.hub.browsing = false;
-        pick_file(s, tx);
-    }));
+    out.push(item(k, &icons::LINK, "Open a repository by link", "Any public one".into()).on_press(move |s: &mut State, tx: &mut Tx| s.open_link(hand, tx)));
+    #[cfg(not(target_os = "android"))]
+    out.push(
+        item(k, &icons::FOLDER, "Open a folder", format!("From this {DEVICE}"))
+            .on_press(move |_: &mut State, tx: &mut Tx| crate::desktop::pick_folder(tx, move |s, path| s.open_in(hand, &path))),
+    );
+    out.push(
+        item(k, &icons::FOLDER_OPEN, "Open a file or zip", format!("From this {DEVICE}"))
+            .on_press(move |s: &mut State, tx: &mut Tx| crate::platform::pick(s, tx, move |s, path, _| s.open_in(hand, &path))),
+    );
     out
 }
 
@@ -108,9 +117,7 @@ pub fn veil(dismiss: impl Fn(&mut State) + 'static) -> El {
 
 pub fn link_window(s: &State, k: &Kit) -> Option<El> {
     const WIDTH: f32 = 460.;
-    if !s.hub.linking {
-        return None;
-    }
+    s.hub.linking?;
     let (t, h) = (&k.t, &s.hub);
     let link = read_link(&h.link.text);
     let off = h.link_task.busy || link.is_none();
@@ -133,7 +140,7 @@ pub fn link_window(s: &State, k: &Kit) -> Option<El> {
         .head()
         .justify_between()
         .child(text("Open a repository").font(bold(13.)).color(t.ink).px(6.))
-        .child(k.ico(&icons::CLOSE, "Close", false).help_keys(["Esc"]).on_press(|s: &mut State| s.hub.linking = false));
+        .child(k.ico(&icons::CLOSE, "Close", false).help_keys(["Esc"]).on_press(|s: &mut State| s.hub.linking = None));
     let sheet = col()
         .key("link-window")
         .role("dialog")
@@ -143,11 +150,11 @@ pub fn link_window(s: &State, k: &Kit) -> Option<El> {
         .fill(t.panel)
         .border(1., t.line)
         .radius(13.)
-        .modal(true, |s: &mut State| s.hub.linking = false)
+        .modal(true, |s: &mut State| s.hub.linking = None)
         .child(head)
         .child(k.rule())
         .child(form);
-    Some(veil(|s| s.hub.linking = false).key("link-veil").center().child(sheet))
+    Some(veil(|s| s.hub.linking = None).key("link-veil").center().child(sheet))
 }
 
 /// The part of the settings that signs in to GitHub and out of it.
